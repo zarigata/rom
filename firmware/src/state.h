@@ -42,6 +42,9 @@ struct AgentState {
   char cryptoLine[40];       // "BTC 97.4k +2.1%" — one compact line
   char webhookMsg[64];       // last alert from other devices ("kitchen: kettle!")
   uint32_t webhookMs = 0;    // when it arrived (fades after 5 min)
+  // v0.4 CRT-care: burn-in orbit + night dimming
+  int8_t orbX = 0, orbY = 0; // current pixel offset (Lissajous ±2px, 30s steps)
+  bool night = false;        // 22:00-06:00 local (backlight dimmed)
 };
 
 extern AgentState g_state;

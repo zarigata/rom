@@ -9,15 +9,17 @@
 #include <TFT_eSPI.h>
 #include "theme.h"
 #include "state.h"
-#include "pet.h"
+#include "pet2.h"
 #include "zfont.h"     // Menlo 22px AA vlw — legibility on a 1.54" panel
 
 extern TFT_eSPI tft;
 
-// RGB565 colors
-#define C_BG     tft.color565(RGB888_BG)
-#define C_PUR    tft.color565(RGB888_PUR)
-#define C_GLOW   tft.color565(RGB888_GLOW)
+// RGB565 colors — C_BG/C_PUR/C_GLOW become runtime vars (24h drift); the
+// rest are static derivatives. Macros keep ALL 50+ call sites untouched.
+static uint16_t cBg, cPur, cGlow;
+#define C_BG     cBg
+#define C_PUR    cPur
+#define C_GLOW   cGlow
 #define C_LILAC  tft.color565(0xE9, 0xD8, 0xFD)
 #define C_WHITE  tft.color565(0xFF, 0xFF, 0xFF)
 #define C_NAVY   tft.color565(0x1A, 0x36, 0x5D)
@@ -153,66 +155,146 @@ static void focusRemaining(uint32_t& leftS, uint8_t& phase, bool& isWork) {
 // frame, then ONE pushSprite blits it to the panel. The panel never sees an
 // intermediate state -> no flicker, at any fps. 6.4KB heap is the price.
 // Canvas layout (local coords): pet bitmap at (4,6), dots row below it.
+#include "pet2.h"
 static TFT_eSprite petSpr(&tft);
-static uint16_t PAL[8];
+static uint16_t PAL[16];
 
 static void petSpriteInit() {
   petSpr.setColorDepth(4);
   petSpr.createSprite(SPR_W, SPR_H);
-  // pet body = GLOW (hero must out-lumina chrome), halo = PUR
-  PAL[0] = C_BG; PAL[1] = C_GLOW; PAL[2] = C_GLOW; PAL[3] = C_PUR;
-  PAL[4] = C_WHITE; PAL[5] = C_LILAC; PAL[6] = C_DIM; PAL[7] = C_PUR;
-  petSpr.createPalette(PAL, 8);
+  // 4bpp sprite palette: map PET2 indices to RGB565 (theme-derived)
+  for (int i = 0; i < 12; i++) {
+    uint32_t v = PET2_PAL[i];
+    PAL[i] = tft.color565((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+  }
+  PAL[12] = C_GLOW; PAL[13] = C_LILAC; PAL[14] = C_DIM; PAL[15] = C_PUR;
+  petSpr.createPalette(PAL, 16);
 }
+
+// blit the 4bpp indexed pet: ~10.7K pixel reads from PROGMEM, ~2.5ms budget
+// ponytail: drawPixel loop; if fps ever drops, pack rows into pushImage
+static void drawPet2(int x, int y, int remap = -1) {
+  for (int py = 0; py < PET2_H; py++)
+    for (int px_ = 0; px_ < PET2_W; px_++) {
+      int idx = (py * PET2_W + px_) >> 1;
+      uint8_t b = pgm_read_byte(&PET2_BITS[idx]);
+      uint8_t v = (px_ & 1) ? (b & 0x0F) : (b >> 4);
+      if (v) petSpr.drawPixel(x + px_, y + py, remap >= 0 ? remap : v);
+    }
+}
+// one horizontal band, remapped color (glitch slice)
+static void drawPet2Band(int x, int y, int srcY, int h, int remap) {
+  for (int py = 0; py < h; py++)
+    for (int px_ = 0; px_ < PET2_W; px_++) {
+      int idx = ((srcY + py) * PET2_W + px_) >> 1;
+      uint8_t b = pgm_read_byte(&PET2_BITS[idx]);
+      uint8_t v = (px_ & 1) ? (b & 0x0F) : (b >> 4);
+      if (v) petSpr.drawPixel(x + px_, y + py, remap);
+    }
+}
+#define drawPet2At(x, y, remap) drawPet2(x, y, remap)
 
 static void drawPetFrame() {
   int x = 4, y = 6;   // pet bitmap origin inside the canvas
   petSpr.fillSprite(PAL[0]);
-  // glow halo: dilated silhouette in purple
+  // glow halo: same pet offset by 1px diagonals, in halo color (idx 9)
   for (int dx = -2; dx <= 2; dx += 2)
     for (int dy = -2; dy <= 2; dy += 2)
-      petSpr.drawBitmap(x + dx, y + dy, &PET_BITMAP[0][0], PET_W, PET_H, PAL[3]);
-  petSpr.drawBitmap(x, y, &PET_BITMAP[0][0], PET_W, PET_H, PAL[1]);
+      drawPet2At(x + dx, y + dy, 9);
+  drawPet2(x, y);
   // focus: headphones
   if (g_state.focusOn) {
-    petSpr.fillRect(x + 14, y + 8, PET_W - 28, 5, PAL[2]);
-    petSpr.fillRect(x + 6, y + 34, 10, 18, PAL[2]);
-    petSpr.fillRect(x + PET_W - 16, y + 34, 10, 18, PAL[2]);
+    petSpr.fillRect(x + 14, y + 8, PET2_W - 28, 5, 12);
+    petSpr.fillRect(x + 6, y + 34, 10, 18, 12);
+    petSpr.fillRect(x + PET2_W - 16, y + 34, 10, 18, 12);
   }
-  // eyes
+  // eyes: paint over with void on blink (eyes live in the art at y~44-56)
   bool blink;
-  int eh = PET_EYE_H, ey = PET_EYE_L_Y;
-  if (g_state.petMode == PET_ALERT) { eh = PET_EYE_H + 2; ey = PET_EYE_L_Y - 1; blink = false; }
+  if (g_state.petMode == PET_ALERT) blink = false;
   else if (g_state.petMode == PET_WORKING) blink = (nowMs % 1400) < 200;
   else blink = (nowMs % 3000) < 130;
-  if (!blink) {
-    petSpr.fillRect(x + PET_EYE_L_X, y + ey, PET_EYE_W, eh, PAL[4]);
-    petSpr.fillRect(x + PET_EYE_R_X, y + ey, PET_EYE_W, eh, PAL[4]);
+  if (blink) {
+    petSpr.fillRect(x + 34, y + 46, 13, 10, PAL[6]);
+    petSpr.fillRect(x + 52, y + 46, 13, 10, PAL[6]);
+  } else if (g_state.petMode == PET_ALERT) {  // wide eyes: white sparkle
+    petSpr.fillRect(x + 39, y + 48, 3, 5, 7);
+    petSpr.fillRect(x + 57, y + 48, 3, 5, 7);
   }
   // working: typing dots
   if (g_state.petMode == PET_WORKING) {
     for (int i = 0; i < 3; i++) {
       bool on = (int)((nowMs / 350) % 3) == i;
-      petSpr.fillRect(x + 28 + i * 14, y + PET_H + 4, 8, 4, on ? PAL[2] : PAL[0]);
+      petSpr.fillRect(x + 28 + i * 14, y + PET2_H + 4, 8, 4, on ? 12 : 0);
     }
   }
-  // alert: glitch slice
+  // alert: glitch slice (shift one 8px band sideways)
   if (g_state.petMode == PET_ALERT && (nowMs % 500) < 150) {
-    int gy = random(PET_EYE_L_Y + 6, PET_H - 12);
-    petSpr.fillRect(x, y + gy, PET_W, 8, PAL[0]);
-    petSpr.drawBitmap(x + (random(2) ? 6 : -6), y + gy, &PET_BITMAP[gy][0], PET_W, 8, PAL[2], PAL[0]);
+    int gy = random(52, 100);
+    petSpr.fillRect(x, y + gy, PET2_W, 8, 0);
+    drawPet2Band(x + (random(2) ? 6 : -6), y + gy, gy, 8, 2);
   }
   // done: purple rain
   if (g_state.petMode == PET_DONE && (nowMs % 300) < 200) {
     for (int i = 0; i < 8; i++) {
-      int rx = random(4, SPR_W - 4), ry = random(PET_H + 10, SPR_H - 2);
-      petSpr.fillCircle(rx, ry, 1, PAL[2]);
+      int rx = random(4, SPR_W - 4), ry = random(PET2_H + 10, SPR_H - 2);
+      petSpr.fillCircle(rx, ry, 1, 13);
     }
   }
-  petSpr.pushSprite(PET_X - 4, PET_Y - 6);   // single blit — panel sees only final frames
+  petSpr.pushSprite(PET_X - 4 + g_state.orbX, PET_Y - 6 + g_state.orbY);   // single blit — panel sees only final frames
 }
 
 // ---------- pages (full draw happens ONLY on real change) ----------
+// ---------- v0.4 CRT-care: burn-in orbit + night dim + 24h palette ----------
+// Orbit: Lissajous ±2px, new point every 30s, triggers a full page redraw
+// (chrome + scanlines + pet move together; even the scanline dark rows
+// shift = no static pattern ever etches the panel).
+// ponytail: 8-point Lissajous table, period 4min — expand if burn-in shows
+static const int8_t ORBIT[8][2] = {{2,0},{1,2},{-1,2},{-2,0},{-2,-1},{-1,-2},{1,-2},{2,-1}};
+static uint32_t lastOrbitMs = 0;
+static void forceRedraw() {   // any CRT-care change repaints the page
+  lastPage = 255;             // != page -> full redraw on next uiLoop pass
+}
+static void orbitStep() {
+  uint32_t t = nowMs / 30000UL;
+  if (t == lastOrbitMs / 30000UL) return;   // same orbit slot: nothing to do
+  lastOrbitMs = nowMs;
+  const int8_t* o = ORBIT[t & 7];
+  if (o[0] == g_state.orbX && o[1] == g_state.orbY) return;
+  g_state.orbX = o[0]; g_state.orbY = o[1];
+  forceRedraw();                              // content + scanlines all shift
+}
+
+// Night: 22:00-06:00 local (UTC-3): backlight to ~40% (active-low: 60 duty).
+// Checked once a minute from the SNTP clock; skip when clock is absent.
+static uint32_t lastNightChkMs = 0;
+static void nightCheck() {
+  if (!g_state.hasClock || nowMs - lastNightChkMs < 60000UL) return;
+  lastNightChkMs = nowMs;
+  uint32_t ep = g_state.clockEpoch + (nowMs - g_state.clockSetMs) / 1000UL;
+  uint8_t h = (uint8_t)(((ep / 3600UL) + 21) % 24);   // UTC-3 local hour
+  bool night = (h >= 22 || h < 6);
+  if (night != g_state.night) {
+    g_state.night = night;
+    analogWrite(TFT_BL, night ? 154 : 255);   // 40% / 100% (255 = full on)
+  }
+}
+
+// 24h palette: hue drift ±18° around 260°, refreshed at each drawPage.
+// (cBg/cPur/cGlow declared with the color macros at the top)
+static uint32_t lastPalEpoch = 0xFFFFFFFF;
+static void paletteRefresh() {
+  if (!g_state.hasClock) return;             // no clock: keep boot palette
+  uint32_t ep = g_state.clockEpoch + (nowMs - g_state.clockSetMs) / 1000UL;
+  if (ep / 60 == lastPalEpoch / 60) return;  // 1-min resolution is plenty
+  lastPalEpoch = ep;
+  int16_t h = paletteHue(ep);
+  uint8_t r, g, b;
+  hue2rgb(h, 90, 26, r, g, b);    cBg  = tft.color565(r, g, b);   // faint floor
+  hue2rgb(h, 121, 132, r, g, b);  cPur = tft.color565(r, g, b);   // body brand
+  hue2rgb(h, 121, 194, r, g, b);  cGlow = tft.color565(r, g, b);  // hero glow
+  forceRedraw();                  // let the new palette hit the panel
+}
+
 // agent chip colors: 80s terminal palette per tool (cyan/blue/green/amber)
 static uint16_t agentColor(const char* a) {
   if (!strcmp(a, "claude"))  return tft.color565(0xD9, 0x77, 0x06); // amber
@@ -364,11 +446,11 @@ static void drawSysmon() {
   char c18[18];
   if (g_state.hasCrypto) {
     snprintf(c18, sizeof(c18), "%.17s", g_state.cryptoLine);
-    char* cut = strchr(c18, '·');
+    char* cut = strstr(c18, "\xC2\xB7");            // UTF-8 middot
     if (cut) *cut = 0;
     tft.drawString(c18, 8, 190);
     int nMore = 0;                                   // "BTC + ETH + SOL" = 2 more
-    for (const char* q = g_state.cryptoLine; (q = strchr(q, '·')); q++) nMore++;
+    for (const char* q = g_state.cryptoLine; (q = strstr(q, "\xC2\xB7")); q++) nMore++;
     if (nMore) {
       tft.setTextColor(C_DIM, C_BG);
       char more[12]; snprintf(more, sizeof(more), "+%d more", nMore);
@@ -392,11 +474,11 @@ static void drawWebhook() {
   // 22px ~17ch/line: split message on spaces into up to 3 centered lines
   const char* m = g_state.webhookMsg;
   char l1[18] = "", l2[18] = "", l3[18] = "";
-  int n = strlen(m), cut = -1;
+  int cut = -1;   // message length capped at 64 (state.h), i<16 fits
   for (int i = 16; i > 8; i--) if (m[i] == ' ') { cut = i; break; }   // line 1
   snprintf(l1, sizeof(l1), "%.*s", cut > 0 ? cut : 17, m);
   if (cut > 0) {
-    m += cut + 1; n = strlen(m);
+    m += cut + 1;
     for (int i = 16; i > 8; i--) if (m[i] == ' ') { cut = i; break; } // line 2
     snprintf(l2, sizeof(l2), "%.*s", cut > 0 ? cut : 17, m);
     if (cut > 0) snprintf(l3, sizeof(l3), "%.17s", m + cut + 1);
@@ -409,6 +491,9 @@ static void drawWebhook() {
 
 static void drawPage() {
   tft.fillScreen(C_BG);   // ONLY place runtime fillScreen lives: page switch
+  // CRT-care orbit: whole composition shifts ±2px (content + scanlines)
+  int ox = g_state.orbX, oy = g_state.orbY;
+  tft.setViewport(ox, oy, 240, 240, false);   // false: coords relative to vp
   switch (page) {
     case 0: drawHomeStatic(); break;
     case 1: drawLimits(); break;
@@ -418,6 +503,7 @@ static void drawPage() {
   drawStatusBar();   // inverted phosphor bar on top (over scanlines: crisp)
   drawScanlines();   // CRT gaps over everything except the bar
   drawTubeFrame();   // tube edge: purple glow border closing the composition
+  tft.resetViewport();
   if (g_state.focusOn && page == 0) { lastFocusLine[0] = 0; drawFocusLine(); }
 }
 
@@ -459,6 +545,8 @@ void uiInit() {
   tft.setRotation(0);
   tft.loadFont(ZARIGATA_FONT);   // custom Menlo 22px AA; all drawString calls use it
   petSpriteInit();               // 4bpp sprite buffer for the pet (flicker-free)
+  // static boot palette (24h drift re-tunes once SNTP lands)
+  cBg = tft.color565(RGB888_BG); cPur = tft.color565(RGB888_PUR); cGlow = tft.color565(RGB888_GLOW);
   tft.fillScreen(C_BG);
 }
 
@@ -477,6 +565,11 @@ void uiLoop() {
   if (nowMs - lastFrameMs < 16) return;  // ~60 fps
   lastFrameMs = nowMs;
   if (pageSwitchMs == 0) pageSwitchMs = nowMs;  // arm on first frame, not boot
+
+  // v0.4 CRT-care: orbit steps, night dimming, palette drift (all cheap, gated)
+  orbitStep();
+  nightCheck();
+  paletteRefresh();
 
   // auto-cycle pages every 8s (mupli-style ambient rotation, 4 pages now)
   if (nowMs - pageSwitchMs > 8000) { page = (page + 1) % 4; pageSwitchMs = nowMs; }

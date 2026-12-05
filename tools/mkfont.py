@@ -25,42 +25,42 @@ def main():
     # 4x supersample -> downscale for crisp AA at small size
     SS = 4
     font = ImageFont.truetype(TTC, PTS * SS, index=0)  # index 0 = Menlo Regular in ttc
-    # measure ascent/descent from "d" and "p"
-    d = font.getbbox("d")
-    p = font.getbbox("p")
-    ascent = (d[3]) // SS          # top of d above baseline (baseline ~ d[1]? PIL bbox is (x0,y0,x1,y1) with y0 top)
-    # PIL: bbox y measured from top of em box; baseline = bbox("p")[1] (top of p == baseline)
-    baseline = p[1] // SS
-    ascentPix = baseline - (d[1] // SS)
-    descentPix = (p[3] // SS) - baseline
+    # header ascent/descent: the font's own metrics (what "d"/"p" mean)
+    ascentSS, descentSS = font.getmetrics()
+    ascentPix = ascentSS / SS
+    descentPix = descentSS / SS
 
     glyphs = []
     for ch in CHARS:
-        mask = font.getmask(ch, mode="L")
-        w, h = mask.size
-        if w == 0 or h == 0:
+        # render at baseline anchor: origin (x=8, y=BASE) -> ink measured from baseline
+        BASE = ascentSS + 8
+        im = Image.new('L', (PTS * SS * 2 + 32, ascentSS + descentSS + 16), 0)
+        ImageDraw.Draw(im).text((8, BASE), ch, font=font, fill=255, anchor="ls")
+        bb = im.getbbox()
+        if bb is None:  # space etc: metrics only
             glyphs.append((ch, 0, 0, font.getlength(ch) / SS, 0, 0, b""))
             continue
-        img = Image.frombytes("L", (w, h), bytes(mask))
-        # downscale 4x with box filter -> AA alpha bytes
-        small = img.resize((max(1, w // SS), max(1, h // SS)), Image.BOX)
-        # PIL y origin = top of glyph bbox; vlw dY = baseline - top (up positive)
-        bb = font.getbbox(ch)
-        top = bb[1] / SS
-        dy = baseline - top
+        x0, y0, x1, y1 = bb
+        small = im.crop(bb).resize((max(1, (x1 - x0) // SS), max(1, (y1 - y0) // SS)), Image.BOX)
+        # vlw: dY = baseline - bitmap top (up positive); dX = ink left - cursor
+        dy = (BASE - y0) / SS
+        dx = (x0 - 8) / SS
         glyphs.append((ch, small.size[1], small.size[0], font.getlength(ch) / SS,
-                       dy, bb[0] / SS, small.tobytes()))
+                       dy, dx, small.tobytes()))
 
     # vlw: 6 u32 header, then per-glyph 7 i32, then alpha bitmaps, then names
+    # TFT_eSPI readInt32() is BIG-ENDIAN (pgm b<<24|...) — must pack '>i'
     out = bytearray()
-    out += struct.pack("<6i", len(glyphs), 11, PTS, 0, ascentPix, descentPix)
+    out += struct.pack(">6i", len(glyphs), 11, PTS, 0, int(ascentPix + 0.5), int(descentPix + 0.5))
     for (ch, gh, gw, adv, dy, dx, bmp) in glyphs:
-        out += struct.pack("<7i", ord(ch), gh, gw, int(adv + 0.5), int(dy + 0.5), int(dx + 0.5), 0)
+        out += struct.pack(">7i", ord(ch), gh, gw, int(adv + 0.5), int(dy + 0.5), int(dx + 0.5), 0)
     for (_, _, _, _, _, _, bmp) in glyphs:
         out += bmp
+    # trailer: len,name,NUL | len,psname,NUL | aa flag
     name = "Zarigata22"
     out += bytes([len(name)]) + name.encode() + b"\0"
-    out += bytes([len(name)]) + name.encode() + b"\1"  # 1 = anti-aliased
+    out += bytes([len(name)]) + name.encode() + b"\0"
+    out += b"\1"  # 1 = anti-aliased
 
     os.makedirs(os.path.dirname(OUT_VLW), exist_ok=True)
     open(OUT_VLW, "wb").write(out)

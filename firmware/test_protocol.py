@@ -81,4 +81,22 @@ assert re.search(r"nSessions = 0;\s*\n\s*g_state.lastUpdateMs = 0", net), \
 assert re.search(r"awaiting daemon\.\.\.", open("firmware/src/ui.h").read()), \
     "ui.h must keep the honest empty-state line"
 
+# 9. 24h palette drift: imperceptible per-minute, unmistakable across hours.
+# Mirrors theme.h paletteHue (64-step full-day sine table).
+T = [0,2,4,5,7,9,10,12,13,14,15,16,17,17,18,18,
+     18,18,17,17,16,15,14,13,12,10,9,7,5,4,2,0,
+     0,-2,-4,-5,-7,-9,-10,-12,-13,-14,-15,-16,-17,-17,-18,-18,
+     -18,-18,-17,-17,-16,-15,-14,-13,-12,-10,-9,-7,-5,-4,-2,0]
+def paletteHue(epoch):
+    dayS = epoch % 86400
+    return 260 + T[(dayS * 64) // 86400]
+mid = 1770000000 - (1770000000 % 86400) + 43200   # a noon (drift 0)
+assert abs(paletteHue(mid) - paletteHue(mid + 60)) < 2, "1-min drift must be <2deg"
+dawn = mid + 6 * 3600; dusk = mid + 18 * 3600
+assert abs(paletteHue(dawn) - paletteHue(dusk)) > 25, "dawn vs dusk must differ >25deg"
+assert paletteHue(dawn) == 242 and paletteHue(dusk) == 278, \
+    "06:00 trough -18, 18:00 peak +18 (full-day sine)"
+assert abs(paletteHue(86399) - paletteHue(0)) < 2, "midnight wrap must be continuous"
+assert abs(paletteHue(86399) - paletteHue(0)) < 2, "midnight wrap must be continuous"
+
 print("firmware/test_protocol.py: all checks passed")

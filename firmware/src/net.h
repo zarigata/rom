@@ -18,6 +18,8 @@
 #include <ArduinoJson.h>
 #include <EEPROM.h>
 #include "state.h"
+#include <TFT_eSPI.h>   // /shot readRect: need the full type (net.h is included before ui.h in main.cpp)
+extern TFT_eSPI tft;
 
 static WiFiUDP udp;
 static ESP8266WebServer server(80);
@@ -28,7 +30,8 @@ static char ipStr[16] = "";
 static uint32_t lastRxMs = 0;
 
 // ---------- EEPROM ----------
-struct EepromLayout { char wifi[33]; char wifiPass[65]; uint32_t daemonIP; };
+static void newPairCode();   // defined below (pairing section)
+struct EepromLayout { char wifi[33]; char wifiPass[65]; uint32_t daemonIP; char pair[5]; };
 static EepromLayout ee;
 
 static void eepromLoad() {
@@ -36,6 +39,10 @@ static void eepromLoad() {
   EEPROM.get(0, ee);
   if (ee.wifi[0] < ' ' || ee.wifi[0] > '~') { ee.wifi[0] = 0; ee.wifi[1] = 0; }
   if (ee.wifiPass[0] < ' ' || ee.wifiPass[0] > '~') { ee.wifiPass[0] = 0; ee.wifiPass[1] = 0; }
+  // pair code persists across reboots (pairing survives reflashes like mupli);
+  // regenerate only if the field is not 4 digits (first boot / corrupted)
+  if (ee.pair[0] < '0' || ee.pair[0] > '9' || ee.pair[4] != 0) { newPairCode(); }
+  else snprintf(pairCode, sizeof(pairCode), "%s", ee.pair);
   pairedIP = ee.daemonIP;
 }
 static void eepromSave() {
@@ -50,7 +57,7 @@ static void handleRoot() {
     "<!DOCTYPE html><html><head><meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>Zarigata ROM</title><style>body{background:#0A0A0A;color:#E9D8FD;font-family:monospace;"
     "margin:0;padding:24px}input{background:#1A365D;color:#E9D8FD;border:1px solid #6B46C1;padding:10px;"
-    "width:100%;box-sizing:border-box;margin:4px 0 16px}button{background:#6B46C1;color:#fff;border:0;"
+    "width:100%%;box-sizing:border-box;margin:4px 0 16px}button{background:#6B46C1;color:#fff;border:0;"
     "padding:12px 20px;font-weight:bold;cursor:pointer}</style></head><body>"
     "<h1 style='font-family:sans-serif;text-shadow:0 0 10px #6B46C1'>ZARIGATA ROM</h1>"
     "<form action=/save method=post>"
@@ -62,10 +69,12 @@ static void handleRoot() {
     "<p>"
     "<a href=/focus?go=start>focus 25/5</a> &#183; "
     "<a href=/focus?go=stop>stop focus</a> &#183; "
-    "<a href=/discreet>discreet: %s</a>"
+    "<a href=/discreet>discreet: %s</a> &#183; "
+    "<a href=/find>find</a> &#183; "
+    "<a href=/demo?min=5>demo 5m</a>"
     "</p>"
     "</body></html>";
-  char page[960];  // template 927B; measured, not guessed (a 768 buffer bit us once)
+  char page[1040];  // template ~1000B with find/demo links; measured, not guessed
   snprintf(page, sizeof(page), PAGE, pairCode, g_state.discreet ? "ON" : "OFF");
   server.send(200, "text/html", page);
 }
@@ -81,7 +90,31 @@ static void handleSave() {
   ESP.restart();
 }
 
-// ---------- web commands (focus/discreet): the "terminal" is our web page ----------
+// ---------- web commands (focus/discreet/find/demo): the terminal is our web page ----------
+static uint32_t findBlinkUntilMs = 0;   // /find: backlight blink window
+static uint32_t demoUntilMs = 0;        // /demo: fake sessions window
+static bool demoSeeded = false;
+
+static void handleFind() {
+  // blink the whole screen for 6s so you can find the device (esp-mupli find)
+  snprintf(g_state.webhookMsg, sizeof(g_state.webhookMsg), "AQUI!");
+  g_state.webhookMs = millis();         // full-screen banner takes over
+  findBlinkUntilMs = millis() + 6000;   // netLoop blinks the backlight
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
+static void handleDemo() {
+  // demo mode (esp-mupli /api/demo): fake sessions so the pet shows life
+  // without the daemon — showcase / store-display use
+  int mins = server.arg("min").toInt();
+  if (mins <= 0) mins = 5;
+  if (mins > 60) mins = 60;
+  demoUntilMs = millis() + (uint32_t)mins * 60000UL;
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
 static void handleFocus() {
   String a = server.arg("go");
   if (a == "start") { g_state.focusOn = true; g_state.focusStartMs = millis(); g_state.focusPhase = 0; }
@@ -103,7 +136,7 @@ static void handleDiscreet() {
 // v0.3: state as JSON — end-to-end observability + MCP device_status
 static void handleApi() {
   char out[512];
-  int n = snprintf(out, sizeof(out),
+  int n __attribute__((unused)) = snprintf(out, sizeof(out),
     "{\"rom\":\"%s\",\"paired\":%s,\"sessions\":%d,\"petMode\":%d,"
     "\"focusOn\":%s,\"focusPhase\":%u,\"discreet\":%s,\"hasClock\":%s,"
     "\"pc\":[%d,%d],\"crypto\":\"%.24s\",\"webhook\":\"%.24s\"}",
@@ -115,6 +148,42 @@ static void handleApi() {
     g_state.hasCrypto ? g_state.cryptoLine : "",
     g_state.webhookMs ? g_state.webhookMsg : "");
   server.send(200, "application/json", out);
+}
+
+// v0.4: GET /shot — screen readback as BMP (the agent's eye on the panel).
+// 115KB can't be buffered on ESP8266: chunked stream, 8 readRect rows/chunk.
+// RGB565 is read MSB-first by TFT_eSPI; BMP wants little-endian -> byte-swap
+// per pixel. CS is hardwired GND on this board, so readRect stays selected.
+static void handleShot() {
+  // BMP: BITMAPFILEHEADER(14) + BITMAPINFOHEADER(40), BI_BITFIELDS masks
+  static const uint8_t BMPH[] PROGMEM = {
+    0x42,0x4D,                   // "BM"
+    0x00,0xE1,0x02,0x00,         // file size (fixed below: hdr+pixels)
+    0,0, 0,0, 66,0,0,0,          // reserved, offset
+    40,0,0,0,                    // info size
+    240,0,0,0, 240,0,0,0,        // w, h (bottom-up)
+    1,0, 16,0,                   // planes, bpp
+    3,0,0,0,                     // BI_BITFIELDS
+    0x00,0xF0,0x00, 0x00,0xE0,0x00, 0x00,0x1F, 0x00,0x00,  // R/G/B masks (565 in BGR order)
+    0,0,0,0, 2,0,0,0, 2,0,0,0, 0,0,0,0, 0,0,0,0 };
+  uint8_t hdr[54];
+  memcpy_P(hdr, BMPH, 54);
+  uint32_t total = 54 + 240 * 240 * 2;
+  hdr[2] = total & 0xFF; hdr[3] = (total >> 8) & 0xFF; hdr[4] = (total >> 16) & 0xFF; hdr[5] = (total >> 24) & 0xFF;
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "image/bmp", "");
+  server.sendContent((const char*)hdr, 54);
+  static uint16_t rows[8 * 240], tmp[8 * 240];
+  for (int y = 239; y >= 0; y -= 8) {          // BMP bottom-up
+    int n = (y < 7) ? y + 1 : 8;               // top chunk may be partial
+    tft.readRect(0, y - n + 1, 240, n, tmp);   // fills tmp[0..n) top-down
+    // BMP chunk order: bottom row first -> reverse n rows into rows[]
+    for (int i = 0; i < n; i++)
+      memcpy(rows + i * 240, tmp + (n - 1 - i) * 240, 480);
+    for (int i = 0; i < n * 240; i++) rows[i] = (rows[i] >> 8) | (rows[i] << 8);
+    server.sendContent((const char*)rows, n * 480);
+  }
+  server.sendContent("");  // end chunked
 }
 
 static void startProvisionAP() {
@@ -237,6 +306,7 @@ static void parsePacket(const uint8_t* buf, size_t len, IPAddress from) {
     if (p && strlen(p) == 4 && strcmp(p, pairCode) == 0) {
       pairedIP = from.v4();  // from is uint32 when compiled with LWIP...
       ee.daemonIP = pairedIP;
+      snprintf(ee.pair, sizeof(ee.pair), "%s", pairCode);   // lock the pair code in
       eepromSave();
       applyJson(doc);
     }
@@ -254,8 +324,7 @@ static void parsePacket(const uint8_t* buf, size_t len, IPAddress from) {
 
 void netSetup() {
   randomSeed(micros());
-  newPairCode();
-  eepromLoad();
+  eepromLoad();   // loads wifi + persisted pair code (or generates a fresh one)
   joinWifi();
   // SNTP: fire-and-forget; hasClock flips true in netLoop once time() is valid
   configTime(0, 0, "pool.ntp.org", "time.google.com");
@@ -264,7 +333,10 @@ void netSetup() {
   server.on("/save", HTTP_POST, handleSave);
   server.on("/focus", HTTP_GET, handleFocus);
   server.on("/discreet", HTTP_GET, handleDiscreet);
+  server.on("/find", HTTP_GET, handleFind);
+  server.on("/demo", HTTP_GET, handleDemo);
   server.on("/api", HTTP_GET, handleApi);
+  server.on("/shot", HTTP_GET, handleShot);
   httpUpdater.setup(&server, "/update");  // stock form + .bin upload at /update
   server.begin();
   ArduinoOTA.setHostname("zarigata");
@@ -288,6 +360,39 @@ void netLoop() {
     g_state.petMode = PET_IDLE;
     g_state.nSessions = 0;
     g_state.lastUpdateMs = 0;  // one-shot; await next packet to re-arm
+  }
+
+  // /demo window: seed showcase sessions when no daemon data is live
+  if (demoUntilMs && millis() > demoUntilMs) { demoUntilMs = 0; demoSeeded = false; }
+  if (demoUntilMs && !g_state.lastUpdateMs && !demoSeeded) {
+    demoSeeded = true;
+    const char* names[3] = {"claude", "cursor", "gh"};
+    const char* tasks[3] = {"demo", "demo", "PR demo"};
+    g_state.nSessions = 3;
+    for (int i = 0; i < 3; i++) {
+      snprintf(g_state.sessions[i].agent, 10, "%s", names[i]);
+      snprintf(g_state.sessions[i].task, 64, "%s", tasks[i]);
+      g_state.sessions[i].since = 60 * (i + 1);
+      g_state.sessions[i].needsYou = (i == 0);
+    }
+    g_state.petMode = PET_ALERT;  // needs-you demo: eyes wide
+  }
+  if (!demoUntilMs && demoSeeded) {  // demo ended: clear the seeds
+    demoSeeded = false;
+    if (g_state.nSessions == 3 && !strcmp(g_state.sessions[0].task, "demo")) {
+      g_state.nSessions = 0;
+      g_state.petMode = PET_IDLE;
+    }
+  }
+
+  // /find window: blink backlight ~1Hz (active-low: alternate 0/255)
+  if (findBlinkUntilMs) {
+    if (millis() > findBlinkUntilMs) {
+      findBlinkUntilMs = 0;
+      analogWrite(TFT_BL, 255);   // restore full-on (night check re-dims if due)
+    } else {
+      analogWrite(TFT_BL, ((millis() / 600) & 1) ? 0 : 255);
+    }
   }
 
   // SNTP: capture epoch once valid (time() returns >0 after first sync)
