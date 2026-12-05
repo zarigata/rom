@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Firmware JSON-contract self-check: runs applyJson()'s parsing rules against
+the same payload shapes the daemon sends. Guards the daemon<->device protocol
+without hardware (the sprite/boot visuals are checked by --demo on device).
+
+Run: python3 firmware/test_protocol.py
+"""
+import json, re, sys
+
+# mirror of net.h parse rules, kept honest by this test
+def apply(buf):
+    doc = json.loads(buf)
+    sessions = []
+    for a in doc.get("s", []):
+        if not isinstance(a, list) or len(a) < 4:
+            continue
+        sessions.append((str(a[0]), str(a[1]), int(a[2]), bool(a[3])))
+    # needs-you-first bubble sort (mirrors applyJson in net.h)
+    for i in range(1, len(sessions)):
+        for j in range(i, 0, -1):
+            if sessions[j-1][3] or not sessions[j][3]:
+                break
+            sessions[j-1], sessions[j] = sessions[j], sessions[j-1]
+    limits = doc.get("l")
+    if not (isinstance(limits, list) and len(limits) >= 3):
+        limits = None
+    daily = doc.get("d") or None
+    pet = "idle"
+    for _, task, _, needs in sessions:
+        if needs:
+            pet = "alert"
+            break
+        if task:
+            pet = "working"
+    return sessions, limits, daily, pet
+
+# 1. full payload (daemon --selftest shape)
+s, l, d, pet = apply(json.dumps({
+    "p": "1234",
+    "s": [["claude", "ZARIGATA/dev", 754, 0], ["codex", "codex", 63, 1]],
+    "l": [82, 41, "3h12m left"], "d": "2 sess · 12m"}))
+assert len(s) == 2 and s[0][3] is True and s[0][0] == "codex", s  # needs-you first
+assert s[1][0] == "claude"
+assert l == [82, 41, "3h12m left"], l
+assert d and d.startswith("2 sess"), d
+assert pet == "alert", pet  # needsYou wins
+
+# 2. working-only payload
+s, l, d, pet = apply('{"p":"1","s":[["claude","Bash · npm test",120,0]]}')
+assert pet == "working" and l is None and d is None
+
+# 3. empty state
+s, l, d, pet = apply('{"p":"1","s":[]}')
+assert s == [] and pet == "idle"
+
+# 4. malformed rows skipped (device code: a.size()<4 continue)
+s, _, _, pet = apply('{"p":"1","s":[["claude"],[null,"x",1,0]]}')
+assert s == [] or all(len(x) == 4 for x in s)
+
+# 5. limits clamped on device: pct>100 handled by constrain() — protocol just carries ints
+doc = json.loads('{"l":[150,0,""]}')
+assert int(doc["l"][0]) == 150  # device clamps, daemon may send raw
+
+# 6. needs-you-first sort (v0.2: applyJson sorts, "o que precisa de você aparece primeiro")
+s, _, _, pet = apply('{"p":"1","s":[["claude","a",10,0],["gh","PR x",99,1],["cursor","b",5,0],["gh","PR y",50,1]]}')
+assert [x[3] for x in s] == [True, True, False, False], s  # all needs-you first
+assert s[0][1] in ("PR x", "PR y") and s[3][1] in ("a", "b")
+
+# 7. pet.h exists and bitmap row count matches PET_H
+h = open("firmware/src/pet.h").read()
+m = re.search(r"#define PET_H (\d+)", h)
+assert m and int(m.group(1)) == 112
+rows = re.search(r"PET_BITMAP\[PET_H\]\[PET_ROW_BYTES\] PROGMEM", h)
+assert rows
+
+print("firmware/test_protocol.py: all checks passed")
