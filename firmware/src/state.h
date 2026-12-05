@@ -3,6 +3,15 @@
 #include <Arduino.h>
 #include "theme.h"
 
+// Backlight polarity: active-LOW on this board (main.cpp: digitalWrite(LOW)=on).
+// analogWrite uses active-high semantics, so invert here — the single place
+// that knows the polarity, so night/find/restore never fight over it.
+static void setBacklightBrightness(uint8_t pct) {   // 0..100
+  int val = 255 - (255 * pct) / 100;                 // active-low: invert
+  if (val < 0) val = 0;
+  analogWrite(TFT_BL, val);
+}
+
 enum PetMode { PET_IDLE, PET_WORKING, PET_ALERT, PET_DONE };
 
 struct ZSession {

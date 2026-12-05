@@ -385,13 +385,13 @@ void netLoop() {
     }
   }
 
-  // /find window: blink backlight ~1Hz (active-low: alternate 0/255)
+  // /find window: blink backlight ~1Hz (active-low: LOW=on)
   if (findBlinkUntilMs) {
     if (millis() > findBlinkUntilMs) {
       findBlinkUntilMs = 0;
-      analogWrite(TFT_BL, 255);   // restore full-on (night check re-dims if due)
+      setBacklightBrightness(g_state.night ? 40 : 100);   // restore current level
     } else {
-      analogWrite(TFT_BL, ((millis() / 600) & 1) ? 0 : 255);
+      setBacklightBrightness(((millis() / 600) & 1) ? 0 : 100);
     }
   }
 

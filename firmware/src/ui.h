@@ -275,7 +275,7 @@ static void nightCheck() {
   bool night = (h >= 22 || h < 6);
   if (night != g_state.night) {
     g_state.night = night;
-    analogWrite(TFT_BL, night ? 154 : 255);   // 40% / 100% (255 = full on)
+    setBacklightBrightness(night ? 40 : 100);   // 40% night / full day
   }
 }
 
