@@ -160,12 +160,22 @@ function webhook(ctx,t){ctx.fillStyle=GLOW;ctx.fillRect(0,28,240,212);
   const w=(state.w||'').split(' ');let l1='',l2='',cur='';
   for(const wd of w){if((cur+' '+wd).trim().length>16&&cur){l1=cur;cur=wd;}else cur=(cur+' '+wd).trim();}
   l2=cur;ctx.fillText(l1,120,170);ctx.fillText(l2,120,198);ctx.textAlign='left';}
-const pagesBase=[home,limits,daily,sys];
-const pages=[(c,t)=>state.w&&((t-(state._w0||(state._w0=t)))/1000)%30<8?webhook(c,t):home(c,t),
+const pages=[(c,t)=>state.w&&(t-(state._w0||(state._w0=t)))<8000?webhook(c,t):home(c,t),
              limits,daily,(c,t)=>{sys(c,t);}];
-// reset webhook timer on Apply
-const _apply=apply;
+function apply(){try{const j=JSON.parse(document.getElementById('j').value);
+  state={s:j.s||[],l:j.l||null,d:j.d||null,pc:j.pc||null,c:j.c||null,w:j.w||null,
+         focusOn:!!j.f,discreet:false,clock:true,_w0:0};}catch(e){alert('bad JSON: '+e.message);}}
 function render(t){
+  const cvs=[...document.querySelectorAll('canvas')];
+  cvs.forEach((cv,i)=>{const ctx=cv.getContext('2d');
+    ctx.fillStyle=BG;ctx.fillRect(0,0,240,240);
+    ctx.textBaseline='alphabetic';
+    pages[i](ctx,t);
+    statusbar(ctx,i,state.focusOn);scanlines(ctx);frame(ctx);});
+  requestAnimationFrame(render);
+}
+function render(t){
+  const cvs=[...document.querySelectorAll('canvas')];
   cvs.forEach((cv,i)=>{const ctx=cv.getContext('2d');
     ctx.fillStyle=BG;ctx.fillRect(0,0,240,240);
     ctx.textBaseline='alphabetic';
@@ -176,9 +186,6 @@ function render(t){
 requestAnimationFrame(render);
 
 // ---- controls ----
-function apply(){try{const j=JSON.parse(document.getElementById('j').value);
-  state={s:j.s||[],l:j.l||null,d:j.d||null,pc:j.pc||null,c:j.c||null,w:j.w||null,
-         focusOn:!!j.f,discreet:false,clock:true};}catch(e){alert('bad JSON: '+e.message);}}
 function setDemo(){document.getElementById('j').value=JSON.stringify({
   s:[["claude","mksprite · paint",932,1],["cursor","ui.h scanlines",421,0]],
   l:[72,38,"3h12m left"],d:"4 sess · 2h14m",pc:[41,63],
