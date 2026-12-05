@@ -49,6 +49,7 @@ static bool lastFocusOn = false;
 static char lastFocusLine[24] = "";
 static char lastCrypto[40] = "";      // sys page: crypto line change -> redraw
 static bool lastHasWebhook = false;   // sys page: banner appears/disappears
+static bool webhookShown = false;     // takeover currently on screen?
 
 // ---------- clock (before primitives: the status bar shows it) ----------
 static void clockHHMM(char out[6]) {
@@ -318,9 +319,9 @@ static void drawDaily() {
     tft.drawString("awaiting daemon...", 8, 64);
   }
   // per-agent breakdown: chip row + time bar per agent (fills the page)
-  // ponytail: derives from current sessions; historical splits need a daemon change
+  // cap 3: chip 4 colidiria com o rodapé (audit D1)
   int y = 104;
-  for (int i = 0; i < g_state.nSessions && i < 4; i++, y += 32) {
+  for (int i = 0; i < g_state.nSessions && i < 3; i++, y += 32) {
     ZSession& s = g_state.sessions[i];
     uint16_t ac = agentColor(s.agent);
     char tag[6]; snprintf(tag, sizeof(tag), "%4.4s", s.agent);
@@ -358,28 +359,51 @@ static void drawSysmon() {
   drawTermLine("sys", "COIN", 168, C_LILAC);
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(g_state.hasCrypto ? C_WHITE : C_DIM, C_BG);
-  // 22px font fits ~17ch: show the first pair only ("BTC 97.4k +2.1%")
+  // 22px font fits ~17ch: first pair, then "+N more" count if any
   char c18[18];
   if (g_state.hasCrypto) {
     snprintf(c18, sizeof(c18), "%.17s", g_state.cryptoLine);
     char* cut = strchr(c18, '·');
     if (cut) *cut = 0;
     tft.drawString(c18, 8, 190);
+    int nMore = 0;                                   // "BTC + ETH + SOL" = 2 more
+    for (const char* q = g_state.cryptoLine; (q = strchr(q, '·')); q++) nMore++;
+    if (nMore) {
+      tft.setTextColor(C_DIM, C_BG);
+      char more[12]; snprintf(more, sizeof(more), "+%d more", nMore);
+      tft.drawString(more, 8, 214);
+    }
   } else {
     tft.drawString("--", 8, 190);
   }
-  // webhook alert banner (recent): inverted bar near bottom + "!" badge
-  if (g_state.webhookMs && nowMs - g_state.webhookMs < 300000UL) {
-    tft.fillRect(0, 206, 240, 26, C_BAR_BG);
-    tft.fillRect(4, 210, 18, 18, C_BAR_FG);
-    tft.setTextColor(C_BAR_BG, C_BAR_FG);
-    tft.setTextDatum(MC_DATUM);
-    tft.drawString("!", 13, 219);
-    tft.setTextColor(C_BAR_FG, C_BAR_BG);
-    tft.setTextDatum(TL_DATUM);
-    char msg[20]; snprintf(msg, sizeof(msg), "%.16s", g_state.webhookMsg);
-    tft.drawString(msg, 28, 210);
+}
+
+// webhook alert: full-screen takeover while fresh (5 min) — the ONE interrupt UI
+static void drawWebhook() {
+  tft.fillScreen(C_BAR_BG);
+  // big inverted "!" badge, terminal style
+  tft.fillRect(102, 52, 36, 60, C_BAR_FG);
+  tft.setTextColor(C_BAR_BG, C_BAR_FG);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString("!", 120, 76);
+  tft.setTextColor(C_BAR_FG, C_BAR_BG);
+  tft.setTextDatum(MC_DATUM);
+  // 22px ~17ch/line: split message on spaces into up to 3 centered lines
+  const char* m = g_state.webhookMsg;
+  char l1[18] = "", l2[18] = "", l3[18] = "";
+  int n = strlen(m), cut = -1;
+  for (int i = 16; i > 8; i--) if (m[i] == ' ') { cut = i; break; }   // line 1
+  snprintf(l1, sizeof(l1), "%.*s", cut > 0 ? cut : 17, m);
+  if (cut > 0) {
+    m += cut + 1; n = strlen(m);
+    for (int i = 16; i > 8; i--) if (m[i] == ' ') { cut = i; break; } // line 2
+    snprintf(l2, sizeof(l2), "%.*s", cut > 0 ? cut : 17, m);
+    if (cut > 0) snprintf(l3, sizeof(l3), "%.17s", m + cut + 1);
   }
+  tft.drawString(l1, 120, 148);
+  if (l2[0]) tft.drawString(l2, 120, 176);
+  if (l3[0]) tft.drawString(l3, 120, 204);
+  drawScanlines();
 }
 
 static void drawPage() {
@@ -455,6 +479,16 @@ void uiLoop() {
 
   // auto-cycle pages every 8s (mupli-style ambient rotation, 4 pages now)
   if (nowMs - pageSwitchMs > 8000) { page = (page + 1) % 4; pageSwitchMs = nowMs; }
+
+  // webhook takeover: fresh alert (<8s) interrupts ANY page; resumes after.
+  bool whFresh = g_state.webhookMs && nowMs - g_state.webhookMs < 8000UL;
+  if (whFresh != webhookShown) {
+    webhookShown = whFresh;
+    if (whFresh) { drawWebhook(); return; }
+    drawPage();                       // leave takeover: restore the page fully
+    lastPage = page;
+  }
+  if (webhookShown) { drawPetFrame(); return; }   // takeover holds: pet idle anim only
 
   // full redraw ONLY on real state change (never on a timer, never per-frame)
   bool full = page != lastPage

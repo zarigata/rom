@@ -90,18 +90,24 @@ def test_opencode():
     print("opencode: OK")
 
 # ---------------- GitHub (pure parse) ----------------
+# ---------------- GitHub (pure parse) ----------------
+import datetime
+def _iso(days_ago):
+    t = time.time() - days_ago * 86400
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+# relative dates: PR#1 old (needsYou), PR#2 fresh, CI runs ~2h old — never rots
 PR_JSON = {"items": [
     {"repository_url": "https://api.github.com/repos/zarigata/RA",
      "title": "Add local controller routing",
-     "updated_at": "2026-12-01T00:00:00Z"},
+     "updated_at": _iso(4)},
     {"repository_url": "https://api.github.com/repos/zarigata/zen-os",
      "title": "Fix live boot",
-     "updated_at": None, "created_at": "2026-12-04T10:00:00Z"},
+     "updated_at": None, "created_at": _iso(0.08)},
 ]}
 RUNS_OK = {"workflow_runs": [{"name": "CI", "conclusion": "success",
-                              "created_at": "2026-12-04T09:00:00Z"}]}
+                              "created_at": _iso(0.08)}]}
 RUNS_FAIL = {"workflow_runs": [{"name": "CI", "conclusion": "failure",
-                                "created_at": "2026-12-04T09:00:00Z"}]}
+                                "created_at": _iso(0.08)}]}
 RUNS_EMPTY = {}
 
 def test_gh_parse():

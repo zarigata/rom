@@ -98,7 +98,7 @@ function drawSessionRow(ctx,y,s,t){
   const m=s[2]/60|0,el=m<60?m+'m':(m/60|0)+'h'+String(m%60).padStart(2,'0')+'m';
   ctx.fillStyle=LILAC;ctx.textAlign='right';ctx.fillText(el,226,y+19);ctx.textAlign='left';
   if(!state.discreet&&s[1]){ctx.fillStyle=s[3]?GLOW:DIM;ctx.fillText(s[1].slice(0,8),76,y+19);}
-  if(s[3]){const on=(t/500|0)%2;ctx.fillStyle=on?GLOW:BG;ctx.fillRect(234,y+4,6,16);}
+  if(s[3]){const on=(t/1000)%1<0.7;ctx.fillStyle=on?GLOW:BG;ctx.fillRect(234,y+4,6,16);}
 }
 function limits(ctx){
   term(6,ctx,62,LILAC,'5h  window');
@@ -115,7 +115,7 @@ function daily(ctx){
   ctx.fillStyle=state.d?'#fff':DIM;
   ctx.fillText(state.d||'awaiting daemon...',8,92);
   let y=124;
-  for(const s of state.s.slice(0,4)){
+  for(const s of state.s.slice(0,3)){
     const tag=s[0].slice(0,4).padEnd(4);
     ctx.fillStyle=CHIP[s[0]]||LILAC;ctx.fillRect(8,y,62,24);
     ctx.fillStyle='#140A28';ctx.fillText(tag,12,y+19);
@@ -129,7 +129,7 @@ function sys(ctx){
   if(state.pc){gauge(ctx,14,72,state.pc[0]);
     ctx.fillStyle=GLOW;ctx.fillText('cpu '+state.pc[0]+'%',8,104);
     gauge(ctx,14,116,state.pc[1]);
-    ctx.fillText('ram '+state.pc[1]+'%',8,148);}
+    ctx.fillStyle=GLOW;ctx.fillText('ram '+state.pc[1]+'%',8,148);}
   else ctx.fillStyle=DIM,ctx.fillText('--',8,72);
   term(6,ctx,190,LILAC,'COIN');
   let c=state.c||'--';
@@ -153,7 +153,18 @@ function statusbar(ctx,pg,focus){ctx.fillStyle=GLOW;ctx.fillRect(0,0,240,28);
   ctx.textAlign='right';ctx.fillText(clock(0),236,20);ctx.textAlign='left';}
 
 // ---- render loop: 4 pages live ----
-const pages=[home,limits,daily,sys],cvs=[...document.querySelectorAll('canvas')];
+function webhook(ctx,t){ctx.fillStyle=GLOW;ctx.fillRect(0,28,240,212);
+  ctx.fillStyle='#140A28';ctx.fillRect(102,52,36,60);
+  ctx.fillStyle=GLOW;ctx.textAlign='center';ctx.fillText('!',120,92);ctx.textAlign='left';
+  ctx.fillStyle='#140A28';ctx.textAlign='center';
+  const w=(state.w||'').split(' ');let l1='',l2='',cur='';
+  for(const wd of w){if((cur+' '+wd).trim().length>16&&cur){l1=cur;cur=wd;}else cur=(cur+' '+wd).trim();}
+  l2=cur;ctx.fillText(l1,120,170);ctx.fillText(l2,120,198);ctx.textAlign='left';}
+const pagesBase=[home,limits,daily,sys];
+const pages=[(c,t)=>state.w&&((t-(state._w0||(state._w0=t)))/1000)%30<8?webhook(c,t):home(c,t),
+             limits,daily,(c,t)=>{sys(c,t);}];
+// reset webhook timer on Apply
+const _apply=apply;
 function render(t){
   cvs.forEach((cv,i)=>{const ctx=cv.getContext('2d');
     ctx.fillStyle=BG;ctx.fillRect(0,0,240,240);
