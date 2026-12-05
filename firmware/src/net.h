@@ -281,9 +281,14 @@ void netLoop() {
     if (rd > 0) { buf[rd] = 0; parsePacket(buf, rd, udp.remoteIP()); }
     lastRxMs = millis();
   }
-  // session that stops reporting disappears via next full-state JSON; stale
-  // petMode falls back to idle after 5 min of silence
-  if (g_state.lastUpdateMs && millis() - g_state.lastUpdateMs > 300000UL) g_state.petMode = PET_IDLE;
+  // stale: petMode falls back to idle AND sessions clear after 5 min of
+  // silence, so the screen honestly shows "awaiting daemon..." instead of
+  // frozen rows. limits/daily/crypto/pc stay (history, not presence).
+  if (g_state.lastUpdateMs && millis() - g_state.lastUpdateMs > 300000UL) {
+    g_state.petMode = PET_IDLE;
+    g_state.nSessions = 0;
+    g_state.lastUpdateMs = 0;  // one-shot; await next packet to re-arm
+  }
 
   // SNTP: capture epoch once valid (time() returns >0 after first sync)
   if (!g_state.hasClock) {

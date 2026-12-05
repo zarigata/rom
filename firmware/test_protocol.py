@@ -73,4 +73,12 @@ assert m and int(m.group(1)) == 112
 rows = re.search(r"PET_BITMAP\[PET_H\]\[PET_ROW_BYTES\] PROGMEM", h)
 assert rows
 
+# 8. stale silence clears sessions (net.h: >5min no packets -> nSessions=0,
+#    lastUpdateMs=0 one-shot; screen honestly shows "awaiting daemon...")
+net = open("firmware/src/net.h").read()
+assert re.search(r"nSessions = 0;\s*\n\s*g_state.lastUpdateMs = 0", net), \
+    "stale branch must zero nSessions and re-arm via lastUpdateMs=0"
+assert re.search(r"awaiting daemon\.\.\.", open("firmware/src/ui.h").read()), \
+    "ui.h must keep the honest empty-state line"
+
 print("firmware/test_protocol.py: all checks passed")

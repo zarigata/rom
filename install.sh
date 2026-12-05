@@ -2,6 +2,8 @@
 # Zarigata ROM — one-command install: daemon + MCP config for Claude Desktop.
 # Usage: curl -fsSL https://raw.githubusercontent.com/zarigata/rom/main/install.sh | bash
 # Or run locally: ./install.sh 192.168.1.x 1234
+# (args optional if ~/.zarigata.json already exists; the LaunchAgent runs the
+# daemon with NO args — it self-configures from ~/.zarigata.json)
 set -euo pipefail
 IP=${1:-${ZARIGATA_IP:-}}
 PAIR=${2:-${ZARIGATA_PAIR:-}}
@@ -46,7 +48,11 @@ done
 command -v claude >/dev/null && claude mcp add zarigata -- "$py" 2>/dev/null || true
 
 # 3) LaunchAgent for the daemon (auto-start, auto-restart)
-mkdir -p ~/Library/LaunchAgents
+# Install daemon to ~/.zarigata: macOS TCC blocks LaunchAgents from reading
+# ~/Desktop (sandbox "Operation not permitted"), and curl|bash users may not
+# keep the repo around. install.sh is the sync point for updates.
+mkdir -p ~/.zarigata
+cp "$ROOT/daemon/daemon.py" ~/.zarigata/daemon.py
 cat > ~/Library/LaunchAgents/com.zarigata.daemon.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,7 +60,7 @@ cat > ~/Library/LaunchAgents/com.zarigata.daemon.plist <<PLIST
   <key>Label</key><string>com.zarigata.daemon</string>
   <key>ProgramArguments</key><array>
     <string>python3</string>
-    <string>$ROOT/daemon/daemon.py</string>
+    <string>$HOME/.zarigata/daemon.py</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

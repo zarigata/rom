@@ -401,8 +401,13 @@ def main():
     demo = "--demo" in args
     positional = [a for a in args if not a.startswith("--")]
     if len(positional) < 2:
-        print(__doc__)
-        sys.exit(2)
+        # self-config: install.sh's LaunchAgent runs us with no args
+        try:
+            cfg = json.load(open(os.path.expanduser("~/.zarigata.json")))
+            positional = [cfg["ip"], cfg["pair"]]
+        except Exception:
+            print(__doc__)
+            sys.exit(2)
     ip, pair = positional[0], positional[1]
     # optional focus command: --focus 25 | --focus stop | --discreet (one-shot flags)
     focus_cmd = discreet_cmd = None

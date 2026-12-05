@@ -268,7 +268,8 @@ static void drawHomeStatic() {
   for (int i = 0; i < g_state.nSessions && i < 2; i++, y += 28)
     drawSessionRow(y, g_state.sessions[i]);
   if (g_state.nSessions == 0) {
-    drawTermLine("root", g_state.hasClock ? "root@zarigata:~$" : "awaiting...", 196, C_DIM);
+    // honest empty state: daemon silent >5min cleared the rows
+    drawTermLine("root", "awaiting daemon...", 196, C_DIM);
   }
 }
 
