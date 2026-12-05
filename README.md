@@ -6,9 +6,11 @@ Mupli-inspired clone for the same hardware (GeekMagic SmallTV Ultra / JUZIPi SD 
 firmware/   PlatformIO project (the ROM itself)
 daemon/     Mac-side: agent sessions, PC stats, crypto, webhook -> UDP JSON
 mcp/        MCP server (stdio, zero deps) so AI clients drive the pet
-tools/      mksprite.py (bf1.png -> pet.h), mkfont.py (font -> zfont.h)
+tools/      mksprite.py, mkfont.py, simulator.html (web screen tester)
 install.sh  one-command: device config + MCP wiring + daemon LaunchAgent
 ```
+
+![simulator](tools/simulator-preview.png)
 
 > **Warning**: third-party firmware can brick a Mupli device permanently (their own docs warn this). You opted in; if it dies, that's on this repo, not them. Mupli is an independent project — this clone is not affiliated with it.
 
