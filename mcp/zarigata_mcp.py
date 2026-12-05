@@ -45,15 +45,11 @@ def device_status():
     if not c["ip"]:
         return "no config: run install.sh"
     try:
-        with urllib.request.urlopen(f"http://{c['ip']}/", timeout=4) as r:
-            body = r.read(4096).decode("utf-8", "replace")
-        ver = "v?" 
-        for tag in ("ROM v", "v0."):
-            i = body.find(tag)
-            if i >= 0:
-                ver = body[i:i + 12].split("<")[0]
-                break
-        return f"device {c['ip']}: ONLINE ({ver})"
+        with urllib.request.urlopen(f"http://{c['ip']}/api", timeout=4) as r:
+            j = json.loads(r.read())
+        return (f"device {c['ip']}: ONLINE, ROM {j.get('rom')}, "
+                f"sessions={j.get('sessions')}, paired={j.get('paired')}, "
+                f"focus={j.get('focusOn')}, pc={j.get('pc')}, crypto={j.get('crypto')!r}")
     except Exception as e:
         return f"device {c['ip']}: unreachable ({e.__class__.__name__})"
 

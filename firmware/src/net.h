@@ -100,6 +100,23 @@ static void handleDiscreet() {
   server.send(303);
 }
 
+// v0.3: state as JSON — end-to-end observability + MCP device_status
+static void handleApi() {
+  char out[512];
+  int n = snprintf(out, sizeof(out),
+    "{\"rom\":\"%s\",\"paired\":%s,\"sessions\":%d,\"petMode\":%d,"
+    "\"focusOn\":%s,\"focusPhase\":%u,\"discreet\":%s,\"hasClock\":%s,"
+    "\"pc\":[%d,%d],\"crypto\":\"%.24s\",\"webhook\":\"%.24s\"}",
+    ROM_VERSION, pairedIP ? "true" : "false", g_state.nSessions,
+    (int)g_state.petMode, g_state.focusOn ? "true" : "false",
+    g_state.focusPhase, g_state.discreet ? "true" : "false",
+    g_state.hasClock ? "true" : "false",
+    g_state.pcCpu, g_state.pcRam,
+    g_state.hasCrypto ? g_state.cryptoLine : "",
+    g_state.webhookMs ? g_state.webhookMsg : "");
+  server.send(200, "application/json", out);
+}
+
 static void startProvisionAP() {
   WiFi.mode(WIFI_AP);
   WiFi.softAP("ZarigataROM", "zarigata");  // fixed pass; QR/screen shows the AP name
@@ -120,11 +137,17 @@ static void startProvisionAP() {
 
 static bool joinWifi() {
   if (!ee.wifi[0]) { startProvisionAP(); }
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.begin(ee.wifi, ee.wifiPass);
-  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
-  if (WiFi.status() != WL_CONNECTED) { startProvisionAP(); }
+  for (int i = 0; i < 80 && WiFi.status() != WL_CONNECTED; i++) delay(250);  // 20s
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect();   // clean STA down before AP: mixed mode hides the AP
+    WiFi.mode(WIFI_OFF);
+    startProvisionAP();
+  }
   snprintf(ipStr, sizeof(ipStr), "%s", WiFi.localIP().toString().c_str());
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);  // modem sleep DROPS inbound UDP unicast (ping 200ms told on it)
   return true;
 }
 
@@ -220,7 +243,12 @@ static void parsePacket(const uint8_t* buf, size_t len, IPAddress from) {
     // wrong code: ignored (brute-force of 4 digits over UDP is noisy but possible;
     // ponytail: acceptable ceiling, add lockout if it ever matters)
   } else {
-    if (from.v4() == pairedIP) applyJson(doc);
+    // paired host may send from any local interface (Mac with en0+en1 to same
+    // LAN): accept pair code OR sender IP; pair code gates strangers either way
+    IPAddress me = WiFi.localIP();
+    bool sameLan = (from[0] == me[0] && from[1] == me[1] && from[2] == me[2]);
+    if (from.v4() == pairedIP || (sameLan && p && strlen(p) == 4 && strcmp(p, pairCode) == 0))
+      applyJson(doc);
   }
 }
 
@@ -236,6 +264,7 @@ void netSetup() {
   server.on("/save", HTTP_POST, handleSave);
   server.on("/focus", HTTP_GET, handleFocus);
   server.on("/discreet", HTTP_GET, handleDiscreet);
+  server.on("/api", HTTP_GET, handleApi);
   httpUpdater.setup(&server, "/update");  // stock form + .bin upload at /update
   server.begin();
   ArduinoOTA.setHostname("zarigata");

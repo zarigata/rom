@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zarigata ROM — screen simulator</title>
+<style>
+  :root { --bg:#0c0716; }
+  * { box-sizing: border-box; }
+  body { background:#07040d; color:#E9D8FD; font-family:ui-monospace,Menlo,monospace;
+         margin:0; padding:24px; display:flex; flex-wrap:wrap; gap:28px; }
+  h1 { font-size:16px; letter-spacing:.2em; color:#9F7AEA; width:100%; }
+  .dev { text-align:center; }
+  .dev canvas { border-radius:10px; box-shadow:0 0 40px #6B46C166, 0 0 4px #9F7AEA55; }
+  .dev p { font-size:11px; color:#9F7AEA; margin:8px 0 0; letter-spacing:.1em; }
+  canvas { image-rendering:pixelated; background:#140A28; }
+  .ctl { width:100%; font-size:12px; color:#9F7AEA; }
+  .ctl textarea { width:100%; height:120px; background:#0c0716; color:#E9D8FD;
+    border:1px solid #6B46C1; font-family:inherit; font-size:11px; padding:8px; }
+  .ctl button { background:#6B46C1; color:#fff; border:0; padding:8px 16px;
+    font-family:inherit; cursor:pointer; margin:8px 6px 0 0; }
+  .ctl button.sec { background:#2a1d4a; }
+</style>
+</head>
+<body>
+<h1>ZARIGATA ROM 0.3 — 240x240 SCREEN SIMULATOR (firmware ui.h mirrored)</h1>
+
+<div class="dev"><canvas id="c0" width="240" height="240"></canvas><p>HOME · pet + sessions</p></div>
+<div class="dev"><canvas id="c1" width="240" height="240"></canvas><p>LIMITS · 5h + week</p></div>
+<div class="dev"><canvas id="c2" width="240" height="240"></canvas><p>DAY · summary</p></div>
+<div class="dev"><canvas id="c3" width="240" height="240"></canvas><p>SYS · PC + coin + webhook</p></div>
+
+<div class="ctl">
+  <div>state JSON (same UDP payload the daemon sends — edit and Apply):</div>
+  <textarea id="j">{
+  "s": [["claude","mksprite · paint",932,1],["cursor","ui.h scanlines",421,0]],
+  "l": [72,38,"3h12m left"],
+  "d": "4 sess · 2h14m",
+  "pc": [41,63],
+  "c": "BTC 97.4k +2.1% · ETH 3.1k -0.4%",
+  "w": "kitchen: kettle!"
+}</textarea>
+  <button onclick="apply()">Apply</button>
+  <button class="sec" onclick="setDemo()">Daemon demo state</button>
+  <button class="sec" onclick="setEmpty()">Empty (idle)</button>
+</div>
+
+<script>
+// ---- palette (theme.h) ----
+const BG='#140A28', PUR='#6B46C1', GLOW='#9F7AEA', LILAC='#E9D8FD',
+      NAVY='#1A365D', DIM='#554477', SCAN='#221440',
+      CHIP={claude:'#D97706',cursor:'#0EA5E9',codex:'#22C55E',opencode:'#9F7AEA',gh:'#F9FAFB'};
+const F='22px ui-monospace,Menlo,monospace', FB='bold 22px ui-monospace,Menlo,monospace';
+let state={s:[],l:null,d:null,pc:null,c:null,w:null,focusOn:false,discreet:false,clock:true};
+
+// ---- primitives (ui.h mirrored) ----
+function term(x,ctx,y,col,txt){ctx.font=FB;ctx.fillStyle=GLOW;ctx.fillText('>',x,y);
+  ctx.fillStyle=col;ctx.fillText(txt,x+10,y);}
+function bar(ctx,x,y,w,h,pct,fg){ctx.fillStyle=NAVY;ctx.fillRect(x,y,w,h);
+  ctx.fillStyle=fg;ctx.fillRect(x,y,Math.round(w*pct/100),h);
+  ctx.fillStyle=SCAN;for(let t=x+w/10;t<x+w;t+=w/10)ctx.fillRect(t,y,1,h);
+  ctx.strokeStyle=pct>=100?GLOW:DIM;ctx.strokeRect(x+.5,y+.5,w-1,h-1);}
+function gauge(ctx,x,y,pct){const SEG=12,GAP=3,N=8,lit=Math.round(pct*N/100);
+  for(let i=0;i<N;i++){ctx.fillStyle=i<lit?(i>=N-2?GLOW:PUR):NAVY;
+    ctx.fillRect(x+i*(SEG+GAP),y,SEG,8);}}
+function scanlines(ctx){ctx.fillStyle=SCAN;for(let y=0;y<240;y+=3)ctx.fillRect(0,y,240,1);}
+function frame(ctx){ctx.fillStyle=PUR;ctx.fillRect(0,239,240,1);ctx.fillRect(239,28,1,212);ctx.fillRect(0,28,1,212);
+  ctx.fillStyle=SCAN;ctx.fillRect(0,238,240,1);}
+
+// ---- pet (pet.h bitmap, eyes) ----
+const PW=96,PH=112,ROWS=12;
+// generated from pet.h (tools/mksprite mirror) — silhouette only
+const PET=['00,00,00,00,FF,FF,80,00,00,00,00,00','00,00,00,1F,C0,00,FE,00,00,00,00,00','00,00,00,7C,00,00,03,F0,00,00,00,00','00,00,00,C7,80,00,00,1F,00,00,00,00','00,00,01,80,F8,00,00,03,E0,00,00,00','00,00,01,00,0F,FC,00,7F,F8,00,00,00','00,00,03,00,00,00,C0,00,0C,00,00,00','00,00,02,00,00,00,00,00,06,00,00,00','00,00,06,00,00,00,00,00,02,00,00,00','00,00,0C,00,00,00,00,00,03,00,00,3F','00,00,08,00,00,00,00,00,01,00,0E,06','00,00,18,00,00,00,00,00,01,80,74,1C','00,00,10,00,00,00,00,00,01,9B,84,38','00,00,30,00,00,00,00,00,01,AC,04,B0','00,00,30,00,00,00,00,00,00,C0,02,60','00,00,20,0F,F0,00,00,00,01,12,04,C0','00,00,60,0E,E0,00,00,00,02,34,1B,00','00,00,40,FE,E0,00,00,00,00,24,26,00','00,00,40,FE,FE,00,00,00,20,20,9C,00','00,00,C0,F8,7E,00,00,01,C0,02,30,00','00,00,81,F9,E6,00,00,03,10,08,E0,00','00,01,80,9B,FC,00,00,03,20,03,80,00','00,03,00,39,8C,00,00,08,01,8F,C0,00','00,02,00,7F,C0,00,00,1A,04,3B,E0,00','00,06,00,00,00,00,00,30,11,E1,F0,00','00,1D,C0,00,00,00,00,60,8F,20,F8,00','00,7C,78,00,00,00,00,40,78,20,F8,00','00,C3,8F,80,00,00,00,C3,C0,21,F8,00','03,80,E1,F8,00,00,00,8F,00,63,F0,00','1E,60,1C,07,FE,00,01,F8,1F,C7,E0,00','3E,1C,03,E0,1F,FF,FF,FF,F8,DF,C0,00','7C,07,80,3F,00,00,00,00,03,BF,00,00','78,00,F8,01,FF,C0,00,2F,FF,FE,00,00','F8,00,07,E0,00,00,C0,00,07,F8,00,00','F8,00,00,7F,FC,00,01,FF,FF,F0,00,00','7C,00,00,00,3F,FF,FF,83,FF,C0,00,00','7E,00,00,00,00,00,00,7F,FF,00,00,00','3F,80,00,00,00,00,1F,FF,E6,00,00,00','1F,F0,00,00,01,FF,FF,FE,06,00,00,00','07,FF,E3,FF,FF,FF,FF,E0,02,00,00,00','00,FF,FF,FF,FF,FF,FF,C0,02,00,00,00','00,3F,FF,FF,FF,E0,7F,80,03,00,00,00','00,3F,7F,FF,00,01,FF,90,01,00,00,00','00,3F,80,00,00,03,FF,10,01,80,00,00','00,7F,E0,00,00,0F,FF,30,00,C0,00,00','00,FF,F1,00,18,3F,FE,20,00,40,00,00','00,9F,99,80,30,FF,FC,20,00,60,00,00','01,9F,8C,80,43,1F,FC,60,00,40,00,00','03,5D,E6,40,8E,1F,F8,C0,00,C0,00,00','02,6E,1F,21,18,1F,F1,80,01,80,00,00','06,27,0D,00,39,FF,F3,00,03,C0,00,00','06,19,E1,00,7F,30,C6,00,4F,E0,00,00','02,0E,1F,80,C0,0F,18,03,D8,18,00,00','03,03,00,00,80,7C,30,0E,70,08,00,00','01,80,00,19,FF,C1,C0,3C,E0,18,00,00','00,C0,00,38,00,0F,00,EC,E0,18,00,00','00,70,00,7C,00,18,07,ED,A0,30,00,00','00,18,00,FE,00,00,1E,7B,00,60,00,00','00,0C,01,FE,00,00,F8,7E,00,C0,00,00','00,0F,01,C4,00,07,98,6E,03,00,00,00','00,07,C0,00,00,3C,1C,6C,0E,00,00,00','00,06,70,00,01,F8,1C,68,18,00,00,00','00,06,1E,00,1F,38,16,78,30,00,00,00','00,06,03,FF,F0,18,12,70,C0,00,00,00','00,06,30,3C,00,1C,12,E1,80,00,00,00','00,06,70,00,00,1C,13,E3,00,00,00,00','00,06,70,00,00,14,33,C6,00,00,00,00','00,06,F0,00,C0,16,33,98,00,00,00,00','00,02,B0,C1,C0,16,23,30,00,00,00,00','00,03,B0,E3,60,16,22,60,00,00,00,00','00,03,B1,E6,20,16,66,C0,00,00,00,00','00,01,D1,36,30,16,CF,80,00,00,00,00','00,01,D3,36,18,16,9E,00,00,00,00,00','00,00,DB,1E,08,17,BC,00,00,00,00,00','00,00,6B,1E,08,17,7C,00,00,00,00,00','00,00,6D,0E,0C,17,F8,00,00,00,00,00','00,00,35,0E,04,37,F0,00,00,00,00,00','00,00,1F,0E,04,3F,E0,00,00,00,00,00','00,00,0F,86,04,27,C0,00,00,00,00,00','00,00,07,86,06,67,80,00,00,00,00,00','00,00,03,86,06,4F,80,00,00,00,00,00','00,00,03,86,06,CF,00,00,00,00,00,00','00,00,01,C3,06,9E,00,00,00,00,00,00','00,00,00,E3,07,BC,00,00,00,00,00,00','00,00,00,E3,07,3C,00,00,00,00,00,00','00,00,00,73,07,78,00,00,00,00,00,00','00,00,00,73,07,F8,00,00,00,00,00,00','00,00,00,7B,07,F0,00,00,00,00,00,00','00,00,00,7D,07,F0,00,00,00,00,00,00','00,00,00,7F,87,E0,00,00,00,00,00,00','00,00,00,3F,07,E0,00,00,00,00,00,00','00,00,00,3F,87,E0,00,00,00,00,00,00','00,00,00,3F,8F,E0,00,00,00,00,00,00','00,00,00,1F,DF,C0,00,00,00,00,00,00','00,00,00,0F,FF,C0,00,00,00,00,00,00','00,00,00,0F,FF,80,00,00,00,00,00,00','00,00,00,07,FF,80,00,00,00,00,00,00','00,00,00,07,FF,00,00,00,00,00,00,00','00,00,00,03,FF,00,00,00,00,00,00,00','00,00,00,03,FE,00,00,00,00,00,00,00','00,00,00,01,FE,00,00,00,00,00,00,00','00,00,00,00,FC,00,00,00,00,00,00,00','00,00,00,00,FC,00,00,00,00,00,00,00','00,00,00,00,7C,00,00,00,00,00,00,00','00,00,00,00,38,00,00,00,00,00,00,00','00,00,00,00,38,00,00,00,00,00,00,00','00,00,00,00,38,00,00,00,00,00,00,00','00,00,00,00,38,00,00,00,00,00,00,00','00,00,00,00,30,00,00,00,00,00,00,00','00,00,00,00,30,00,00,00,00,00,00,00','00,00,00,00,10,00,00,00,00,00,00,00','00,00,00,00,10,00,00,00,00,00,00,00'];
+function drawPet(ctx,x,y,t){ // silhouette in GLOW + white eyes, blink
+  ctx.fillStyle=GLOW;
+  const blink=(t/2400|0)%6===0;
+  for(let r=0;r<PH;r++){const row=PET[r];if(!row)continue;
+    for(let b=0;b<ROWS;b++){const v=parseInt(row.replace(/ /g,'').padStart(24,'0').slice(b*2,b*2+2),16);
+      if(!v)continue;
+      for(let bit=0;bit<8;bit++)if(v&(0x80>>bit))ctx.fillRect(x+b*8+bit,y+r,1,1);}}
+  if(!blink){ctx.fillStyle='#F5F3FF';ctx.fillRect(x+38,y+34,6,4);ctx.fillRect(x+58,y+34,6,4);}}
+
+// ---- pages (ui.h mirrored: NEW layout post-audit) ----
+function home(ctx,t){
+  drawPet(ctx,72,32+Math.round(Math.sin(t/900)*3),t);   // PET_Y=32, body GLOW
+  const anyNeed=state.s.some(s=>s[3]);
+  ctx.textAlign='center';ctx.fillStyle=anyNeed?'#fff':GLOW;
+  ctx.fillText(anyNeed?'NEEDS YOU':'idle',120,178);ctx.textAlign='left';
+  let y=186;
+  for(const s of state.s.slice(0,2)){
+    drawSessionRow(ctx,y,s,t);y+=28;}
+  if(!state.s.length){ctx.fillStyle=DIM;ctx.fillText('> awaiting...',14,208);}
+}
+function drawSessionRow(ctx,y,s,t){
+  const tag=s[0].slice(0,4).padEnd(4);
+  ctx.fillStyle=CHIP[s[0]]||LILAC;ctx.fillRect(6,y,62,24);
+  ctx.fillStyle='#140A28';ctx.fillText(tag,10,y+19);
+  const m=s[2]/60|0,el=m<60?m+'m':(m/60|0)+'h'+String(m%60).padStart(2,'0')+'m';
+  ctx.fillStyle=LILAC;ctx.textAlign='right';ctx.fillText(el,226,y+19);ctx.textAlign='left';
+  if(!state.discreet&&s[1]){ctx.fillStyle=s[3]?GLOW:DIM;ctx.fillText(s[1].slice(0,8),76,y+19);}
+  if(s[3]){const on=(t/500|0)%2;ctx.fillStyle=on?GLOW:BG;ctx.fillRect(234,y+4,6,16);}
+}
+function limits(ctx){
+  term(6,ctx,62,LILAC,'5h  window');
+  if(state.l){ctx.fillStyle=GLOW;ctx.textAlign='right';ctx.fillText(state.l[0]+'%',232,80);ctx.textAlign='left';
+    bar(ctx,8,82,224,18,state.l[0],PUR);}
+  else term(6,ctx,86,DIM,'--');
+  term(6,ctx,130,LILAC,'week');
+  if(state.l){ctx.fillStyle=GLOW;ctx.textAlign='right';ctx.fillText(state.l[1]+'%',232,148);ctx.textAlign='left';
+    bar(ctx,8,150,224,18,state.l[1],PUR);
+    ctx.fillStyle=DIM;ctx.fillText(state.l[2],8,180);}
+}
+function daily(ctx){
+  term(6,ctx,62,LILAC,'today');
+  ctx.fillStyle=state.d?'#fff':DIM;
+  ctx.fillText(state.d||'awaiting daemon...',8,92);
+  let y=124;
+  for(const s of state.s.slice(0,4)){
+    const tag=s[0].slice(0,4).padEnd(4);
+    ctx.fillStyle=CHIP[s[0]]||LILAC;ctx.fillRect(8,y,62,24);
+    ctx.fillStyle='#140A28';ctx.fillText(tag,12,y+19);
+    const m=s[2]/60|0,el=m<60?m+'m':(m/60|0)+'h'+String(m%60).padStart(2,'0')+'m';
+    ctx.fillStyle=LILAC;ctx.textAlign='right';ctx.fillText(el,226,y+19);ctx.textAlign='left';
+    y+=32;}
+  ctx.fillStyle=DIM;ctx.fillText('> ROM v0.3.0',14,228);
+}
+function sys(ctx){
+  term(6,ctx,62,LILAC,'PC');
+  if(state.pc){gauge(ctx,14,72,state.pc[0]);
+    ctx.fillStyle=GLOW;ctx.fillText('cpu '+state.pc[0]+'%',8,104);
+    gauge(ctx,14,116,state.pc[1]);
+    ctx.fillText('ram '+state.pc[1]+'%',8,148);}
+  else ctx.fillStyle=DIM,ctx.fillText('--',8,72);
+  term(6,ctx,190,LILAC,'COIN');
+  let c=state.c||'--';
+  const cut=c.indexOf('·');if(cut>0)c=c.slice(0,cut).trim();
+  ctx.fillStyle=state.c?'#fff':DIM;ctx.fillText(c.slice(0,17),8,220);
+  if(state.w){ctx.fillStyle=GLOW;ctx.fillRect(0,206,240,26);
+    ctx.fillStyle='#140A28';ctx.fillRect(4,210,18,18);
+    ctx.fillStyle=GLOW;ctx.textAlign='center';ctx.fillText('!',13,224);ctx.textAlign='left';
+    ctx.fillStyle='#140A28';ctx.fillText(state.w.slice(0,13),28,224);}
+}
+function clock(t){const d=new Date();
+  return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+
+// ---- status bar with clock (ui.h drawStatusBar) ----
+function statusbar(ctx,pg,focus){ctx.fillStyle=GLOW;ctx.fillRect(0,0,240,28);
+  ctx.fillStyle='#140A28';ctx.font=FB;
+  ctx.fillText('Z:',4,20);
+  if(focus)ctx.fillRect(40,8,12,12);
+  const name=['HOME','LIMITS','DAY','SYS'][pg];
+  ctx.textAlign='center';ctx.fillText('['+name+']',130,20);ctx.textAlign='left';
+  ctx.textAlign='right';ctx.fillText(clock(0),236,20);ctx.textAlign='left';}
+
+// ---- render loop: 4 pages live ----
+const pages=[home,limits,daily,sys],cvs=[...document.querySelectorAll('canvas')];
+function render(t){
+  cvs.forEach((cv,i)=>{const ctx=cv.getContext('2d');
+    ctx.fillStyle=BG;ctx.fillRect(0,0,240,240);
+    ctx.textBaseline='alphabetic';
+    pages[i](ctx,t);
+    statusbar(ctx,i,state.focusOn);scanlines(ctx);frame(ctx);});
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+
+// ---- controls ----
+function apply(){try{const j=JSON.parse(document.getElementById('j').value);
+  state={s:j.s||[],l:j.l||null,d:j.d||null,pc:j.pc||null,c:j.c||null,w:j.w||null,
+         focusOn:!!j.f,discreet:false,clock:true};}catch(e){alert('bad JSON: '+e.message);}}
+function setDemo(){document.getElementById('j').value=JSON.stringify({
+  s:[["claude","mksprite · paint",932,1],["cursor","ui.h scanlines",421,0]],
+  l:[72,38,"3h12m left"],d:"4 sess · 2h14m",pc:[41,63],
+  c:"BTC 97.4k +2.1% · ETH 3.1k -0.4%",w:"kitchen: kettle!"},null,1);apply();}
+function setEmpty(){document.getElementById('j').value='{"s":[]}';apply();}
+apply();
+</script>
+</body>
+</html>
