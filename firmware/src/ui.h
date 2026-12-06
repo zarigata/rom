@@ -65,6 +65,13 @@ static void clockHHMM(char out[6]) {
 }
 
 // ---------- primitives ----------
+// v0.6: any session waiting on the user (drives the status-bar pip)
+static bool anyNeedsYou() {
+  for (int i = 0; i < g_state.nSessions; i++)
+    if (g_state.sessions[i].needsYou) return true;
+  return false;
+}
+
 // 80s CRT scanlines: 1px every 3 rows, drawn ONCE per page draw. Runs OVER
 // content but under text? No — over everything: authentic CRT = dark gaps in
 // the phosphor. 22px font keeps ~7px clear per line so text stays readable.
@@ -81,8 +88,14 @@ static void drawStatusBar() {
   tft.drawString("Z:", 4, 2);
   // focus pip: little filled square when focus session is running
   if (g_state.focusOn) tft.fillRect(40, 8, 12, 12, C_BAR_FG);
+  // v0.6: needs-you pip on ALL pages — blink right of "Z:" so a waiting
+  // agent is visible even when HOME isn't on screen
+  if (anyNeedsYou()) {
+    bool on = ((nowMs / 500) & 1) != 0;
+    tft.fillRect(30, 8, 8, 12, on ? C_BAR_FG : C_BAR_BG);
+  }
   // page name, terminal-style [HOME]
-  const char* pgn[] = {"HOME", "LIMITS", "DAY", "SYS"};
+  const char* pgn[] = {"HOME", "LIMITS", "DAY", "SYS", "ZARI"};
   char pg[12]; snprintf(pg, sizeof(pg), "[%s]", pgn[page]);
   tft.setTextDatum(TC_DATUM);
   tft.drawString(pg, 130, 2);
@@ -314,6 +327,7 @@ static uint16_t agentColor(const char* a) {
   if (!strcmp(a, "cursor"))  return tft.color565(0x0E, 0xA5, 0xE9); // cyan
   if (!strcmp(a, "codex"))   return tft.color565(0x22, 0xC5, 0x5E); // green
   if (!strcmp(a, "opencode"))return tft.color565(0x9F, 0x7A, 0xEA); // lilac
+  if (!strcmp(a, "anti"))    return tft.color565(0xFB, 0xB8, 0x0D); // warm gold (gemini)
   if (!strcmp(a, "gh"))      return tft.color565(0xF9, 0xFA, 0xFB); // white
   return C_LILAC;
 }
@@ -458,37 +472,39 @@ static void drawDaily() {
 static void drawSysmon() {
   drawTermLine("sys", "PC", 40, C_LILAC);
   if (g_state.hasPc) {
-    // gauge + label tight pair (label 18px under gauge — no misaffiliation)
-    drawGauge(14, 64, g_state.pcCpu);
+    drawGauge(14, 58, g_state.pcCpu);
     char l[24]; snprintf(l, sizeof(l), "cpu %d%%", g_state.pcCpu);
     tft.setTextColor(C_GLOW, C_BG); tft.setTextDatum(TL_DATUM);
-    tft.drawString(l, 8, 86);
-    drawGauge(14, 116, g_state.pcRam);
+    tft.drawString(l, 8, 74);
+    drawGauge(14, 96, g_state.pcRam);
     snprintf(l, sizeof(l), "ram %d%%", g_state.pcRam);
-    tft.drawString(l, 8, 138);
+    tft.drawString(l, 8, 112);
   } else {
     tft.setTextColor(C_DIM, C_BG);
-    tft.drawString("--", 8, 64);
+    tft.drawString("--", 8, 58);
   }
-  drawTermLine("sys", "COIN", 168, C_LILAC);
+  drawTermLine("sys", "COIN", 146, C_LILAC);
   tft.setTextDatum(TL_DATUM);
-  tft.setTextColor(g_state.hasCrypto ? C_WHITE : C_DIM, C_BG);
-  // 22px font fits ~17ch: first pair, then "+N more" count if any
-  char c18[18];
   if (g_state.hasCrypto) {
-    snprintf(c18, sizeof(c18), "%.17s", g_state.cryptoLine);
-    char* cut = strstr(c18, "\xC2\xB7");            // UTF-8 middot
-    if (cut) *cut = 0;
-    tft.drawString(c18, 8, 190);
-    int nMore = 0;                                   // "BTC + ETH + SOL" = 2 more
-    for (const char* q = g_state.cryptoLine; (q = strstr(q, "\xC2\xB7")); q++) nMore++;
-    if (nMore) {
-      tft.setTextColor(C_DIM, C_BG);
-      char more[12]; snprintf(more, sizeof(more), "+%d more", nMore);
-      tft.drawString(more, 8, 214);
+    // v0.6: one line per coin (BTC/ETH/SOL) — split on the daemon's middots.
+    // delta color: green up, red down (terminal convention). 3 lines max
+    // (y 170/192/214): the panel ends at 239, 22px pitch fits exactly.
+    uint16_t cUp = tft.color565(0x22, 0xC5, 0x5E), cDn = tft.color565(0xEF, 0x44, 0x44);
+    const char* q = g_state.cryptoLine;
+    int y = 170;
+    for (int li = 0; li < 3 && q && q[0]; li++, y += 22) {
+      const char* mid = strstr(q, "\xC2\xB7");
+      size_t n = mid ? (size_t)(mid - q) : strlen(q);
+      char c18[18];
+      snprintf(c18, sizeof(c18), "%.*s", (int)((n < 17) ? n : 17), q);
+      bool up = strstr(c18, "+");
+      tft.setTextColor(up ? cUp : (strstr(c18, "-") ? cDn : C_WHITE), C_BG);
+      tft.drawString(c18, 8, y);
+      q = mid ? mid + 2 : nullptr;   // skip the middot, next coin
     }
   } else {
-    tft.drawString("--", 8, 190);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString("--", 8, 170);
   }
 }
 
@@ -520,6 +536,31 @@ static void drawWebhook() {
   drawScanlines();
 }
 
+// ---------- LOGO page (v0.6: BF1 avatar from zarigata.com) ----------
+// Static chrome: 4bpp sprite drawn direct to the panel once per page draw —
+// no RAM sprite buffer needed (nothing animates here). ~2.4ms at boot cadence.
+static void drawLogoSprite(int x, int y) {
+  for (int ly = 0; ly < LOGO_H; ly++)
+    for (int lx = 0; lx < LOGO_W; lx++) {
+      int idx = (ly * LOGO_W + lx) >> 1;
+      uint8_t b = pgm_read_byte(&LOGO_BITS[idx]);
+      uint8_t v = (lx & 1) ? (b & 0x0F) : (b >> 4);
+      if (v) tft.drawPixel(x + lx, y + ly, PAL[v]);
+    }
+}
+
+static void drawLogo() {
+  drawLogoSprite(88, 44);   // centered: (240-64)/2
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_GLOW, C_BG);
+  tft.drawString("ZARIGATA", 120, 140);
+  tft.setTextColor(C_LILAC, C_BG);
+  tft.drawString("zarigata.com", 120, 166);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("ROM v" ROM_VERSION, 120, 192);
+  drawTermLine("sys", "AI · agents · phonk", 216, C_DIM);
+}
+
 static void drawPage() {
   tft.fillScreen(C_BG);   // ONLY place runtime fillScreen lives: page switch
   // CRT-care orbit + pipboy bob: whole composition shifts (content+scanlines)
@@ -530,6 +571,7 @@ static void drawPage() {
     case 1: drawLimits(); break;
     case 2: drawDaily(); break;
     case 3: drawSysmon(); break;   // v0.3: pc/crypto/webhook page
+    case 4: drawLogo(); break;     // v0.6: BF1 avatar brand page
   }
   drawStatusBar();   // inverted phosphor bar on top (over scanlines: crisp)
   drawScanlines();   // CRT gaps over everything except the bar
@@ -603,8 +645,8 @@ void uiLoop() {
   nightCheck();
   paletteRefresh();
 
-  // auto-cycle pages every 8s (mupli-style ambient rotation, 4 pages now)
-  if (nowMs - pageSwitchMs > 8000) { page = (page + 1) % 4; pageSwitchMs = nowMs; }
+  // auto-cycle pages every 8s (mupli-style ambient rotation, 5 pages in v0.6)
+  if (nowMs - pageSwitchMs > 8000) { page = (page + 1) % 5; pageSwitchMs = nowMs; }
 
   // webhook takeover: fresh alert (<8s) interrupts ANY page; resumes after.
   bool whFresh = g_state.webhookMs && nowMs - g_state.webhookMs < 8000UL;

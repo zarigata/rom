@@ -127,6 +127,52 @@ for y in range(H):
         im.putpixel((x, y), PAL[px[y * W + x]])
 im.resize((W * 4, H * 4), Image.NEAREST).save("tools/pet_preview.png")
 
+# --- logo: real bf1.png downsampled to a 4bpp 64x74 sprite (LOGO page) ---
+# Same 16-color palette the pet uses (ui.h maps indexes at boot). The BF1
+# source is a dark hooded figure on transparency: quantize alpha>0 to the
+# pet palette by nearest color, background (alpha=0) -> index 0.
+LOGO_W, LOGO_H = 64, 74
+LOGO = {"w": LOGO_W, "h": LOGO_H, "bits": None}
+
+def build_logo(src="bf1.png"):
+    im = Image.open(src).convert("RGBA")
+    im = im.crop(im.getbbox()).resize((LOGO_W, LOGO_H), Image.LANCZOS)
+    lpx = bytearray(LOGO_W * LOGO_H)
+    for y in range(LOGO_H):
+        for x in range(LOGO_W):
+            r, g, b, a = im.getpixel((x, y))
+            if a < 80:
+                continue
+            # nearest pet-palette color (skip 0=bg, 9=halo; void 6 wins on dark)
+            best, bd = 3, 1 << 30
+            for idx in (1, 2, 3, 4, 5, 6, 7, 8, 10, 11):
+                pr, pg, pb = PAL[idx]
+                d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
+                if d < bd:
+                    best, bd = idx, d
+            lpx[y * LOGO_W + x] = best
+    return lpx
+
+def emit_logo(f):
+    lpx = build_logo()
+    f.write("\n// --- LOGO sprite (real BF1 from zarigata.com, downsampled) ---\n")
+    f.write("#define LOGO_W %d\n#define LOGO_H %d\n" % (LOGO_W, LOGO_H))
+    f.write("static const uint8_t LOGO_BITS[(LOGO_W * LOGO_H + 1) / 2] PROGMEM = {\n")
+    for i in range(0, len(lpx), 32):
+        row = ", ".join("0x%02X" % ((lpx[j] << 4) | lpx[j + 1])
+                        for j in range(i, min(i + 32, len(lpx) - 1), 2))
+        f.write("  " + row + ",\n")
+    f.write("};\n")
+    # preview strip
+    lim = Image.new("RGB", (LOGO_W, LOGO_H), (0x14, 0x0A, 0x28))
+    for y in range(LOGO_H):
+        for x in range(LOGO_W):
+            i_ = lpx[y * LOGO_W + x]
+            if i_:
+                lim.putpixel((x, y), PAL[i_])
+    lim.resize((LOGO_W * 4, LOGO_H * 4), Image.NEAREST).save("tools/logo_preview.png")
+    return lpx
+
 # --- emit pet2.h: packed 4bpp + palette table ---
 with open("firmware/src/pet2.h", "w") as f:
     f.write("// Zarigata pet v2 — authored pixel-art (BF1-inspired), 4bpp indexed.\n")
@@ -145,4 +191,7 @@ with open("firmware/src/pet2.h", "w") as f:
                         for j in range(i, min(i + 32, len(px) - 1), 2))
         f.write("  " + row + ",\n")
     f.write("};\n")
+    emit_logo(f)
+
 print("mkpet2: %dx%d -> firmware/src/pet2.h, tools/pet_preview.png" % (W, H))
+print("mkpet2: logo %dx%d -> pet2.h, tools/logo_preview.png" % (LOGO_W, LOGO_H))
