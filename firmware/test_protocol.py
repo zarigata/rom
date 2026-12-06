@@ -66,12 +66,27 @@ s, _, _, pet = apply('{"p":"1","s":[["claude","a",10,0],["gh","PR x",99,1],["cur
 assert [x[3] for x in s] == [True, True, False, False], s  # all needs-you first
 assert s[0][1] in ("PR x", "PR y") and s[3][1] in ("a", "b")
 
+# 6b. v0.6 antigravity rows ride the same protocol ("anti" tag, no needsYou)
+s, _, _, pet = apply('{"p":"1","s":[["anti","FeverEducation",301,0],["claude","a",10,0]]}')
+assert s[0][0] == "anti" and s[0][3] is False, s
+assert pet == "working", pet  # anti alone never alerts (no signal — ceiling)
+
+# 6c. v0.6 st field carried when the tracker knows it (5th element)
+doc = json.loads('{"p":"1","s":[["anti","FE",301,0,1]]}')
+assert doc["s"][0][4] == 1, "hook state rides as element 5"
+
 # 7. pet.h exists and bitmap row count matches PET_H
 h = open("firmware/src/pet.h").read()
 m = re.search(r"#define PET_H (\d+)", h)
 assert m and int(m.group(1)) == 112
 rows = re.search(r"PET_BITMAP\[PET_H\]\[PET_ROW_BYTES\] PROGMEM", h)
 assert rows
+
+# 7b. v0.6 LOGO sprite present in pet2.h (64x74, from bf1.png)
+p2 = open("firmware/src/pet2.h").read()
+assert re.search(r"#define LOGO_W 64", p2), "LOGO_W must be 64"
+assert re.search(r"#define LOGO_H 74", p2), "LOGO_H must be 74"
+assert "LOGO_BITS" in p2, "packed logo bits must exist"
 
 # 8. stale silence clears sessions (net.h: >5min no packets -> nSessions=0,
 #    lastUpdateMs=0 one-shot; screen honestly shows "awaiting daemon...")

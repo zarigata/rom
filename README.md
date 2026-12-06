@@ -52,16 +52,17 @@ Run it persistently:
 nohup ./daemon.py <ip> <code> >/tmp/zarigata.log 2>&1 &
 ```
 
-## Sources (v0.3)
+## Sources (v0.6)
 
 | Source | What it reads | needs-you |
 |---|---|---|
 | Claude Code | `~/.claude/projects/*/*.jsonl` (last 15 min) | last role = assistant + idle 20s |
-| Codex | `~/.codex/sessions/**/rollout-*.jsonl` | same heuristic |
+| Codex | `~/.codex/sessions/**/rollout-*.jsonl` + `session_meta` cwd (v0.6: real project names) | same heuristic |
 | Cursor | `state.vscdb` `composerHeaders` (last 15 min, not archived) | `hasUnreadMessages` / `hasBlockingPendingActions` — real signals |
 | OpenCode | `~/.local/share/opencode/opencode.db` `session_v2` (last 15 min) | — |
+| Antigravity | `~/.gemini/antigravity/conversations/*.db` (v0.6, immutable=1 reads) — cwd from the trajectory metadata blob | — (no signal exists) |
 | GitHub | `gh api`: your open PRs + latest CI run of `zarigata/RA` (60s cache, `gh` CLI auth required) | PR open >1 day, or CI run not `success` |
-| PC usage | `vm_stat` + `sysctl` + loadavg (stdlib, Mac) | — |
+| PC usage | `host_processor_info` tick deltas via ctypes (v0.6: real instantaneous CPU%), `vm_stat` + `sysctl` RAM | — |
 | Crypto | CoinGecko simple price (BTC/ETH/SOL, 60s cache, no key) | — |
 | Webhook | `POST http://<mac>:7771/ {"msg":"kettle done"}` — any device on the LAN | banner 5 min |
 
@@ -95,22 +96,26 @@ cd firmware && pio run               # firmware builds
 
 ## 4. Pet & theme (80s edition)
 
-- Screen: purple-phosphor CRT — tube `#140A28` (faint glow floor, not LCD-black), scanlines every 3px, inverted phosphor status bar, BIOS-style POST boot ("MEM 64K OK", "PHOSPHOR: PURPLE") — `firmware/src/theme.h`, `firmware/src/ui.h`.
+- Screen: purple-phosphor CRT — tube `#140A28` (faint glow floor, not LCD-black), scanlines every 3px, inverted phosphor status bar, BIOS-style POST boot ("MEM 64K OK", "DEGAUSS OK") — `firmware/src/theme.h`, `firmware/src/ui.h`.
 - Pet: BF1 avatar from zarigata.com, 96x112 sprite composited in a 4bpp RAM buffer and blitted once per frame (zero flicker at 60fps). Regenerate: `python3 tools/mksprite.py bf1.png`.
 - Font: Menlo 22px antialiased (4x supersampled), custom-built: `python3 tools/mkfont.py`.
-- Pages rotate every 8s: HOME (pet+sessions+clock), LIMITS, DAY, SYS (PC bars + crypto + webhook banner).
+- Pages rotate every 8s: HOME (pet+sessions+clock), LIMITS, DAY, SYS (PC bars + 3-line crypto + webhook banner), ZARI (BF1 avatar logo page — v0.6).
+- CRT pack (v0.6): stepped bezel corners + vignette ring (square corners read as LCD), rolling sheen band (18px hops on the 700ms bob redraw — residue-free, period ~9s), backlight breathing 95-100% PWM over 12s, degauss flash at boot.
 - Screen: ST7789V pins per SmallTV (MOSI=13, SCLK=14, DC=0, RST=2, BL=5 active-low, CS tied low) — `firmware/platformio.ini`.
 
 ## Known ceilings (ponytail notes)
 
+- Antigravity has no needs-you signal (no hook system, blob carries no state) — poller is mtime + cwd only.
+- Antigravity needs-you is read-only polling every 5s; the metadata blob is protobuf-scanned by string match (upgrade = real protobuf decode if Google changes the layout).
+- Sheen hops in 18px steps, not smooth scroll — a per-frame band would tear over the pet sprite; upgrade = full framebuffer (impossible on ESP8266 at 240x240x16bpp).
+- zarigata.com serves HTTP only (GitHub Pages CNAME/cert mismatch — HTTPS cert is for `*.github.io`); the repo `bf1.png` is byte-identical to the site avatar, so the asset is canonical.
 - No Claude Code limits support yet (no stable local source) — `daemon/daemon.py:claude_limits()` returns None; upgrade by parsing the status line.
 - Cursor/OpenCode needs-you is read-only polling every 5s (not event hooks); fine at this scale.
 - `gh` polls every 60s, capped at 6 items — no notifications API, no review-comment detail.
+- CPU% first call falls back to the loadavg proxy (needs two probes for a delta) — corrects itself from the second 5s cycle.
 - Pairing is 4 digits over UDP with no lockout — fine on a home LAN.
 - Webhook on :7771 is cleartext LAN-only, no token — upgrade = shared token if ever exposed beyond home.
 - Crypto feed = 1 request/60s; CoinGecko public rate limits are fine at that.
-- `gh` polls every 60s, capped at 6 items — no notifications API, no review-comment detail.
-- CPU% = 1-min loadavg proxy (not instantaneous); upgrade = host_processor_info via ctypes.
 
 ## Self-checks
 
