@@ -18,6 +18,10 @@ SessionTracker turns them into exact states: perm > question > running >
 done > idle — no more mtime heuristics. File polling stays as fallback for
 hosts without hooks; hook sessions always win (fresher ts).
 
+v0.6 sources: + Antigravity (Gemini) sqlite poll; Codex rows now carry the
+real project folder (session_meta cwd); CPU% is a real host_processor_info
+tick delta (was a 1-min loadavg proxy).
+
 Usage:
   ./daemon.py <device-ip> <pair-code>            # live mode
   ./daemon.py --demo <device-ip> <pair-code>     # fake sessions, for testing
@@ -169,8 +173,22 @@ def claude_sessions():
     return out
 
 # ---------------- Codex ----------------
+def codex_task(f, max_head=65536):
+    """Pure: rollout file -> project folder from the session_meta first line
+    ({"payload":{"cwd":"/Users/x/proj",...}}). Falls back to "codex".
+    ponytail: reads the head only — session_meta is always line 0."""
+    try:
+        with open(f, "rb") as fh:
+            head = fh.read(max_head).decode("utf-8", "replace").splitlines()
+        d = json.loads(head[0]) if head else {}
+        cwd = (d.get("payload") or {}).get("cwd") or ""
+        return os.path.basename(cwd.rstrip("/"))[:56] or "codex"
+    except Exception:
+        return "codex"
+
 def codex_sessions():
-    """~/.codex/sessions/<yyyy/mm/dd>/rollout-*.jsonl — same heuristic."""
+    """~/.codex/sessions/<yyyy/mm/dd>/rollout-*.jsonl — same heuristic.
+    v0.6: task = the session's real project (session_meta cwd)."""
     out = []
     base = os.path.expanduser("~/.codex/sessions")
     files = glob.glob(base + "/*/*/*/rollout-*.jsonl")
@@ -199,10 +217,59 @@ def codex_sessions():
                 continue
             age = int(now - os.path.getmtime(f))
             needs = 1 if role == "assistant" and age > 20 else 0
-            out.append(("codex", "codex", age, needs))
+            out.append(("codex", codex_task(f), age, needs))
         except OSError:
             continue
     return out
+
+# ---------------- Antigravity (Gemini) ----------------
+ANTIGRAVITY_DIR = "~/.gemini/antigravity/conversations"
+
+def parse_antigravity_cwd(blob_text):
+    """Pure: trajectory_metadata_blob text -> project folder. The blob holds
+    'file:///Users/zari/Desktop/Proj' style roots; take the first one.
+    ponytail: string scan of the raw blob — the pb around it isn't worth
+    decoding; bump to protobuf if Google ever changes the layout."""
+    import re
+    # blob layout: ':' header, 0x00, a length digit, then the file:// URL —
+    # start the match AT 'file://' so prefix garbage never enters the path.
+    # Stop at control bytes (protobuf's \x1a field marker trails the string).
+    m = re.search(r"file://(/[^\x00-\x20\"',;)]*)", blob_text or "")
+    return os.path.basename((m.group(1) if m else "").rstrip("/"))[:56] or None
+
+def antigravity_sessions(db_dir=None):
+    """~/.gemini/antigravity/conversations/*.db — one SQLite DB per
+    conversation. mtime < 15 min = live session; cwd from the metadata blob.
+    immutable=1: read-only snapshot, never blocks the writer's WAL.
+    needsYou: no signal exists (ceiling) — 0."""
+    d = os.path.expanduser(db_dir or ANTIGRAVITY_DIR)
+    out = []
+    now = time.time()
+    try:
+        files = glob.glob(d + "/*.db")
+    except OSError:
+        return []
+    for f in files:
+        try:
+            age = int(now - os.path.getmtime(f))
+            if age > 900:
+                continue
+            task = None
+            try:
+                import sqlite3
+                con = sqlite3.connect(f"file:{f}?mode=ro&immutable=1", uri=True)
+                blob = con.execute(
+                    "SELECT substr(data,1,4096) FROM trajectory_metadata_blob"
+                    " WHERE id='main'").fetchone()
+                con.close()
+                task = parse_antigravity_cwd(blob[0].decode("utf-8", "replace")
+                                             if blob else "") or None
+            except Exception:
+                pass   # schema drift / lock: still show the session, generic task
+            out.append(("anti", task or "antigravity", age, 0))
+        except OSError:
+            continue
+    return out[:3]  # cap: antigravity writes one db per conversation
 
 # ---------------- Cursor ----------------
 CURSOR_DB = "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
@@ -340,10 +407,49 @@ def claude_limits():
     return None
 
 # ---------------- v0.3: PC usage (Mac, stdlib) ----------------
+# v0.6: real CPU% via host_processor_info (tick deltas), was loadavg proxy.
+CPU_TICKS = {"prev": None}   # (total_ticks, idle_ticks) of the last probe
+
+def cpu_pct(prev, cur):
+    """Pure: (total,idle) tick pairs -> busy % between them. 0 on no delta."""
+    dt = cur[0] - prev[0]
+    di = cur[1] - prev[1]
+    if dt <= 0:
+        return 0
+    return min(100, max(0, int((dt - di) * 100 / dt)))
+
+def read_cpu_ticks():
+    """host_processor_info(mach, PROCESSOR_CPU_LOAD_INFO,...) via ctypes.
+    Returns (total_ticks, idle_ticks) or None (non-mac / libc mismatch)."""
+    import ctypes, ctypes.util
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        # host_processor_info(host_t, flavor, natural_t* count,
+        #   processor_info_array_t* ticks, mach_msg_type_number_t* count2)
+        ticks = ctypes.POINTER(ctypes.c_int)()
+        ncpu = ctypes.c_uint()
+        ninfo = ctypes.c_uint()
+        rc = libc.host_processor_info(libc.mach_host_self(),
+            3,  # PROCESSOR_CPU_LOAD_INFO
+            ctypes.byref(ncpu), ctypes.byref(ticks), ctypes.byref(ninfo))
+        if rc != 0 or not ncpu.value:
+            return None
+        # CPU_LOAD_INFO: 4 counters per cpu (user, sys, idle, nice)
+        total = idle = 0
+        flat = [ticks[i] for i in range(ncpu.value * 4)]
+        for c in range(ncpu.value):
+            u, s, i_, n = flat[c * 4:c * 4 + 4]
+            total += u + s + i_ + n
+            idle += i_
+        libc.vm_deallocate(libc.mach_task_self(), ticks, ninfo.value * 4)
+        return (total, idle)
+    except Exception:
+        return None
+
 def parse_vm_stat(out, total_bytes, page_size=16384):
     """Pure: `vm_stat` text -> (cpu_pct, ram_pct). RAM = active+wired+compressed.
-    ponytail: loadavg-as-cpu is a proxy (1-min average, not instantaneous);
-    upgrade path = host_processor_info via ctypes if real-time % matters."""
+    ponytail: cpu here is the loadavg fallback for the first pc_stats call
+    (need two probes for a tick delta); real % comes from read_cpu_ticks."""
     try:
         pages = {}
         for line in out.splitlines():
@@ -366,7 +472,15 @@ def pc_stats():
         ps = os.sysconf("SC_PAGE_SIZE")
         out = subprocess.run(["vm_stat"], capture_output=True, timeout=5
                              ).stdout.decode("utf-8", "replace")
-        return parse_vm_stat(out, total, ps)
+        st = parse_vm_stat(out, total, ps)
+        if st is None:
+            return None
+        # v0.6: swap the loadavg proxy for the real tick delta when we can
+        cur = read_cpu_ticks()
+        if cur and CPU_TICKS["prev"]:
+            st = (cpu_pct(CPU_TICKS["prev"], cur), st[1])
+        CPU_TICKS["prev"] = cur or CPU_TICKS["prev"]
+        return st
     except Exception:
         return None
 
@@ -500,6 +614,27 @@ def main():
              "Pages occupied by compressor: 100000.\n"
         st = parse_vm_stat(vm, 8 * 2**30, 4096)
         assert st and 0 <= st[0] <= 100 and st[1] == 33, st
+        # v0.6 pure fns: antigravity cwd, codex session_meta cwd, cpu delta
+        assert parse_antigravity_cwd(
+            "junk\x00 6file:///Users/zari/Desktop/FeverEducation"
+            "\nmore") == "FeverEducation"
+        assert parse_antigravity_cwd("") is None
+        assert parse_antigravity_cwd("no urls here") is None
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
+            tf.write('{"timestamp":"z","type":"session_meta","payload":'
+                     '{"cwd":"/Users/zari/Desktop/ROBOTOARIGATO"}}\n'
+                     '{"type":"other"}\n')
+            tf.flush()
+            assert codex_task(tf.name) == "ROBOTOARIGATO", codex_task(tf.name)
+            # truncated head with no session_meta -> honest fallback
+            with open(tf.name, "w") as f2:
+                f2.write("not json")
+            assert codex_task(tf.name) == "codex"
+        os.unlink(tf.name)
+        assert cpu_pct((1000, 100), (1100, 150)) == 50, "50% busy"
+        assert cpu_pct((100, 10), (100, 10)) == 0, "no delta"
+        assert cpu_pct((100, 0), (90, 0)) == 0, "clamped"
         # v0.5 SessionTracker: full lifecycle, priority, alert-once
         TRACKER.clear()
         assert tracker_apply([{"session_id": "a", "hook_event_name": "SessionStart",
@@ -573,7 +708,8 @@ def main():
             # gaps for AIs without hooks. Merge, dedupe by agent+task.
             live = tracker_sessions()
             polled = [r for r in (claude_sessions() + codex_sessions() +
-                                  cursor_sessions() + opencode_sessions() + gh_items())
+                                  cursor_sessions() + opencode_sessions() +
+                                  antigravity_sessions() + gh_items())
                       if r[3]]  # polling keeps only needs-you rows: no ghost "running"
             sessions = live + [p for p in polled if all(
                 p[0] != l[0] or p[1][:20] != l[1][:20] for l in live)][:6 - len(live)]

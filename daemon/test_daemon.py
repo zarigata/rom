@@ -159,7 +159,73 @@ def test_focus_phases():
     assert ph == 2 and phases[ph] - el == 900, (ph, phases[ph] - el)  # halfway in work 2
     print("focus phases: OK")
 
+# ---------------- Antigravity (v0.6) ----------------
+def make_antigravity_db(path, cwd="file:///Users/zari/Desktop/ROBOTOARIGATO"):
+    # real layout: trajectory_metadata_blob holds ':' + 0x00 + len + file:// URL
+    # (+ protobuf \x1a field markers trailing) — mirrored from the actual dbs
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE trajectory_metadata_blob"
+                " (id TEXT, data BLOB, PRIMARY KEY (id))")
+    blob = (":\x00" + chr(len(cwd)) + cwd + "\x1a\x08something").encode("latin-1")
+    con.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (blob,))
+    con.commit(); con.close()
+    os.utime(path, None)   # fresh
+
+def test_antigravity():
+    d = tempfile.mkdtemp()
+    make_antigravity_db(d + "/a.db")
+    make_antigravity_db(d + "/b.db",
+                        cwd="file:///Users/zari/Documents/FeverEducation")
+    out = daemon.antigravity_sessions(d)
+    assert len(out) == 2 and all(s[0] == "anti" for s in out), out
+    tasks = {s[1] for s in out}
+    assert tasks == {"ROBOTOARIGATO", "FeverEducation"}, out
+    assert all(s[3] == 0 for s in out), "no needsYou signal (ceiling)"
+    assert all(s[2] < 5 for s in out), "age from mtime"
+    # stale db is filtered
+    os.utime(d + "/b.db", (NOW - 3600, NOW - 3600))
+    out = daemon.antigravity_sessions(d)
+    assert len(out) == 1, out
+    # pure parse: control bytes, empty, no-url
+    assert daemon.parse_antigravity_cwd(":\x006file:///a/B\x1a\x08x") == "B"
+    assert daemon.parse_antigravity_cwd("") is None
+    assert daemon.parse_antigravity_cwd("no urls") is None
+    import shutil; shutil.rmtree(d)
+    print("antigravity: OK")
+
+# ---------------- Codex cwd (v0.6) ----------------
+def test_codex_task():
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
+        tf.write('{"type":"session_meta","payload":{"cwd":"/Users/zari/w/RA"}}\n'
+                 '{"type":"x"}\n')
+        tf.flush()
+        assert daemon.codex_task(tf.name) == "RA"
+    os.unlink(tf.name)
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
+        tf.write("garbage")   # no session_meta -> honest fallback
+        tf.flush()
+        assert daemon.codex_task(tf.name) == "codex"
+    os.unlink(tf.name)
+    print("codex task: OK")
+
+# ---------------- CPU tick delta (v0.6) ----------------
+def test_cpu_pct():
+    assert daemon.cpu_pct((1000, 100), (1100, 150)) == 50
+    assert daemon.cpu_pct((100, 10), (100, 10)) == 0, "no delta"
+    assert daemon.cpu_pct((100, 0), (90, 0)) == 0, "counters wrapped: clamp"
+    assert 0 <= daemon.cpu_pct((0, 0), (10**9, 10**9)) <= 100, "idle clamp"
+    # read_cpu_ticks on this Mac: shape only (values vary)
+    t = daemon.read_cpu_ticks()
+    if t is not None:   # mac: real syscall; other hosts: None, fine
+        assert t[0] >= t[1] >= 0 and t[0] > 0, t
+        import time as _t; _t.sleep(0.05)
+        t2 = daemon.read_cpu_ticks()
+        assert t2[0] > t[0], "ticks advance"
+    print("cpu pct: OK")
+
 if __name__ == "__main__":
     test_cursor(); test_opencode(); test_gh_parse(); test_gh_offline()
     test_build_mixed(); test_daily(); test_focus_phases()
+    test_antigravity(); test_codex_task(); test_cpu_pct()
     print("daemon/test_daemon.py: all passed")
