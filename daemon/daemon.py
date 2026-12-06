@@ -12,6 +12,12 @@ Protocol (see firmware/src/net.h):
 v0.3 sources: Claude, Codex, Cursor, OpenCode, GitHub PRs/CI, Mac CPU/RAM,
 BTC/ETH/SOL (CoinGecko), webhook receiver on :7771 (POST {"msg":"..."}).
 
+v0.5 live hooks (Mupli parity): AIs push real events to POST :7771/event
+(zarigata-hook.py runs from Claude/Codex/Cursor hooks + OpenCode plugin).
+SessionTracker turns them into exact states: perm > question > running >
+done > idle — no more mtime heuristics. File polling stays as fallback for
+hosts without hooks; hook sessions always win (fresher ts).
+
 Usage:
   ./daemon.py <device-ip> <pair-code>            # live mode
   ./daemon.py --demo <device-ip> <pair-code>     # fake sessions, for testing
@@ -23,6 +29,90 @@ Usage:
 import json, os, socket, struct, sys, time, glob
 
 PORT = 7770
+
+# ---------------- v0.5 SessionTracker (live hooks, Mupli parity) ----------------
+# Session state machine fed by POST :7771/event batches. Priority order = the
+# device's sort order; 'perm' (needs you) always floats to the top.
+STATE_PRIO = {"perm": 0, "question": 1, "running": 2, "done": 3, "fail": 3, "idle": 4}
+SESSION_TTL = 900          # no events for 15 min -> dropped
+ALERT_STATES = ("perm", "question", "done", "fail")
+
+TRACKER = {}               # sid -> {"state","ai","task","ts","st"}
+ALERT_SENT = {"key": None} # one alert per prompt (device banner isn't spammed)
+
+
+def tracker_apply(batch, now=None):
+    """Pure: batch of NormEvents -> mutates TRACKER. Returns new alert key or
+    None. Mupli session-tracker vocabulary, one branch per event."""
+    now = now if now is not None else time.time()
+    alert = None
+    for e in batch:
+        sid = (e.get("session_id") or "")[:128]
+        if not sid:
+            continue
+        name = e.get("hook_event_name")
+        task = os.path.basename(e.get("cwd") or "")[:56] or "session"
+        ai = (e.get("ai") or "claude")[:9]
+        row = TRACKER.get(sid) or {"state": "idle", "ai": ai, "task": task,
+                                   "ts": now, "st": 5}
+        if e.get("ai"):
+            row["ai"] = ai[:9]   # only overwrite when the event names its AI
+        row["ts"] = now
+        if name == "SessionStart" or name == "UserPromptSubmit":
+            row.update(state="running", task=task, st=1)
+        elif name in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            row.update(state="running", st=1)  # task stays the session's cwd tag
+        elif name == "PermissionRequest":
+            row.update(state="perm", st=3)
+            alert = f"{row['ai']}: needs you"
+        elif name == "Stop":
+            row.update(state="done", st=2)
+            alert = alert or f"{row['ai']}: done"
+        elif name == "SessionEnd":
+            TRACKER.pop(sid, None)
+            continue
+        TRACKER[sid] = row
+    # TTL sweep: silent sessions leave (polling would re-add them if alive)
+    for sid in [s for s, r in TRACKER.items() if now - r["ts"] > SESSION_TTL]:
+        del TRACKER[sid]
+    return alert
+
+
+def tracker_sessions(now=None):
+    """TRACKER -> device rows [(agent, task, age, needsYou)], priority order.
+    Needs-you maps from exact hook states, not guesses."""
+    now = now if now is not None else time.time()
+    rows = []
+    for r in sorted(TRACKER.values(),
+                    key=lambda r: (STATE_PRIO[r["state"]], -r["ts"])):
+        rows.append((r["ai"], r["task"], int(now - r["ts"]),
+                     1 if r["state"] in ALERT_STATES else 0))
+    return rows[:6]  # device has MAX_SESSIONS=6
+
+
+def events_loop():
+    """HTTP receiver for hook batches: POST /event {"batch":[NormEvent...]}."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                batch = json.loads(self.rfile.read(n)).get("batch") or []
+            except Exception:
+                batch = []
+            try:
+                alert = tracker_apply(batch[:20])
+                if alert and ALERT_SENT["key"] != alert:
+                    ALERT_SENT["key"] = alert
+                    WEBHOOK_MSG.update(text=alert[:60], t=time.time())
+            except Exception:
+                pass
+            self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":1}')
+        def log_message(self, *a): pass
+    try:
+        HTTPServer(("127.0.0.1", 7771), H).serve_forever()
+    except OSError as e:
+        print(f"events: off ({e})")
 
 # ---------------- Claude Code ----------------
 def claude_sessions():
@@ -300,9 +390,10 @@ def crypto_line():
 
 # ---------------- v0.3: webhook receiver (HTTP -> UDP bridge) ----------------
 WEBHOOK_MSG = {"text": None, "t": 0.0}   # other devices POST/GET an alert here
+# (127.0.0.1:7771 is the v0.5 events_loop; the webhook keeps :7772 to itself)
 
 def webhook_loop(device_ip, pair):
-    """POST/GET /<msg or ?msg=) on :7771 -> banner on the device screen.
+    """POST/GET /<msg or ?msg=) on :7772 -> banner on the device screen.
     Bearer/token check: none — LAN-only, same trust as the UDP pair code.
     ponytail: cleartext LAN webhook; upgrade path = shared token in query."""
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -327,7 +418,7 @@ def webhook_loop(device_ip, pair):
             self._alert((q.get("msg") or [self.path.strip("/")])[0])
         def log_message(self, *a): pass
     try:
-        HTTPServer(("0.0.0.0", 7771), H).serve_forever()
+        HTTPServer(("0.0.0.0", 7772), H).serve_forever()
     except OSError as e:
         print(f"webhook: off ({e})")
 
@@ -393,6 +484,35 @@ def main():
              "Pages occupied by compressor: 100000.\n"
         st = parse_vm_stat(vm, 8 * 2**30, 4096)
         assert st and 0 <= st[0] <= 100 and st[1] == 33, st
+        # v0.5 SessionTracker: full lifecycle, priority, alert-once
+        TRACKER.clear()
+        assert tracker_apply([{"session_id": "a", "hook_event_name": "SessionStart",
+                               "cwd": "/tmp/proj", "ai": "claude"}], now=100) is None
+        assert tracker_apply([{"session_id": "a", "hook_event_name": "PreToolUse",
+                               "tool_name": "Bash"}], now=110) is None
+        r = TRACKER["a"]
+        assert r["state"] == "running" and r["st"] == 1 and r["task"] == "proj", r
+        assert tracker_apply([{"session_id": "b", "hook_event_name": "PermissionRequest",
+                               "ai": "cursor"}], now=120) == "cursor: needs you"
+        assert tracker_apply([{"session_id": "a", "hook_event_name": "Stop"}],
+                             now=130) == "claude: done"
+        rows = tracker_sessions(now=140)
+        assert rows[0][:2] == ("cursor", "session"), rows  # perm floats first
+        assert rows[0][3] == 1 and rows[1][3] == 1 and rows[1][2] == 10, rows  # done alerts too (Mupli ALERTING)
+        # alert repeats only when state changes (no banner spam on every event)
+        assert tracker_apply([{"session_id": "b", "hook_event_name": "PermissionRequest"}],
+                             now=150) == "cursor: needs you"  # tracker is pure; daemon gates
+        # SessionEnd drops; TTL drops
+        tracker_apply([{"session_id": "b", "hook_event_name": "SessionEnd"}], now=160)
+        assert "b" not in TRACKER
+        tracker_apply([{"session_id": "c", "hook_event_name": "UserPromptSubmit"}], now=1000)
+        tracker_apply([], now=1000 + SESSION_TTL + 1)
+        assert "c" not in TRACKER
+        # cursor-vocabulary event through the same tracker (normalized upstream)
+        TRACKER.clear()
+        tracker_apply([{"session_id": "cursor:x", "hook_event_name": "UserPromptSubmit",
+                        "cwd": "/w/RA", "ai": "cursor"}], now=10)
+        assert TRACKER["cursor:x"]["task"] == "RA"
         # steady state (no commands) must NOT carry f/x
         steady = build("1234", [], daily=None)
         assert "f" not in steady and "x" not in steady
@@ -419,6 +539,7 @@ def main():
     print(f"zarigata-daemon -> {ip}:{PORT} pair={pair} (ctrl-c to stop)")
     import threading
     threading.Thread(target=webhook_loop, args=(ip, pair), daemon=True).start()
+    threading.Thread(target=events_loop, daemon=True).start()
     sent_focus = sent_discreet = False
     while True:
         if demo:
@@ -427,8 +548,14 @@ def main():
                         ("opencode", "demo · RA bench", 300, 0),
                         ("gh", "PR zarigata/RA: demo", 90000, 0)]
         else:
-            sessions = (claude_sessions() + codex_sessions() +
-                        cursor_sessions() + opencode_sessions() + gh_items())
+            # v0.5: hook-fed sessions win (exact states); polling fills the
+            # gaps for AIs without hooks. Merge, dedupe by agent+task.
+            live = tracker_sessions()
+            polled = [r for r in (claude_sessions() + codex_sessions() +
+                                  cursor_sessions() + opencode_sessions() + gh_items())
+                      if r[3]]  # polling keeps only needs-you rows: no ghost "running"
+            sessions = live + [p for p in polled if all(
+                p[0] != l[0] or p[1][:20] != l[1][:20] for l in live)][:6 - len(live)]
         # one-shot commands ride the first packet, then revert to steady state
         f = focus_cmd if not sent_focus else None
         x = discreet_cmd if not sent_discreet else None

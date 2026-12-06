@@ -48,8 +48,10 @@ def device_status():
         with urllib.request.urlopen(f"http://{c['ip']}/api", timeout=4) as r:
             j = json.loads(r.read())
         return (f"device {c['ip']}: ONLINE, ROM {j.get('rom')}, "
-                f"sessions={j.get('sessions')}, paired={j.get('paired')}, "
-                f"focus={j.get('focusOn')}, pc={j.get('pc')}, crypto={j.get('crypto')!r}")
+                f"paired={j.get('paired')}, sessions={j.get('sessions')}, "
+                f"petMode={j.get('petMode')}, focus={j.get('focusOn')}, "
+                f"pc={j.get('pc')}, crypto={j.get('crypto')!r}, "
+                f"webhook={j.get('webhook')!r}")
     except Exception as e:
         return f"device {c['ip']}: unreachable ({e.__class__.__name__})"
 
@@ -92,7 +94,7 @@ def rpc(req):
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "zarigata-rom", "version": "0.3.0"}}}
+            "serverInfo": {"name": "zarigata-rom", "version": "0.5.0"}}}
     if m == "tools/list":
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
     if m == "tools/call":

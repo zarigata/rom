@@ -18,7 +18,7 @@
 
 // Device identity
 #define ROM_NAME    "Zarigata ROM"
-#define ROM_VERSION "0.4.0"
+#define ROM_VERSION "0.5.0"
 
 // ---------- 24h palette drift ----------
 // CRT phosphor hue drifts ±18° around purple (260°) over a full day:

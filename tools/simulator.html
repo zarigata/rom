@@ -23,7 +23,7 @@
 </style>
 </head>
 <body>
-<h1>ZARIGATA ROM 0.3 — 240x240 SCREEN SIMULATOR (firmware ui.h mirrored)</h1>
+<h1>ZARIGATA ROM 0.5 — 240x240 SCREEN SIMULATOR (firmware ui.h mirrored)</h1>
 
 <div class="dev"><canvas id="c0" width="240" height="240"></canvas><p>HOME · pet + sessions</p></div>
 <div class="dev"><canvas id="c1" width="240" height="240"></canvas><p>LIMITS · 5h + week</p></div>
@@ -122,7 +122,7 @@ function daily(ctx){
     const m=s[2]/60|0,el=m<60?m+'m':(m/60|0)+'h'+String(m%60).padStart(2,'0')+'m';
     ctx.fillStyle=LILAC;ctx.textAlign='right';ctx.fillText(el,226,y+19);ctx.textAlign='left';
     y+=32;}
-  ctx.fillStyle=DIM;ctx.fillText('> ROM v0.3.0',14,228);
+  ctx.fillStyle=DIM;ctx.fillText('> ROM v0.5.0',14,228);
 }
 function sys(ctx){
   term(6,ctx,62,LILAC,'PC');
@@ -152,7 +152,7 @@ function statusbar(ctx,pg,focus){ctx.fillStyle=GLOW;ctx.fillRect(0,0,240,28);
   ctx.textAlign='center';ctx.fillText('['+name+']',130,20);ctx.textAlign='left';
   ctx.textAlign='right';ctx.fillText(clock(0),236,20);ctx.textAlign='left';}
 
-// ---- render loop: 4 pages live ----
+// ---- render loop: 4 pages live (v0.5: orbit + pipboy bob, mirrors ui.h) ----
 function webhook(ctx,t){ctx.fillStyle=GLOW;ctx.fillRect(0,28,240,212);
   ctx.fillStyle='#140A28';ctx.fillRect(102,52,36,60);
   ctx.fillStyle=GLOW;ctx.textAlign='center';ctx.fillText('!',120,92);ctx.textAlign='left';
@@ -162,25 +162,23 @@ function webhook(ctx,t){ctx.fillStyle=GLOW;ctx.fillRect(0,28,240,212);
   l2=cur;ctx.fillText(l1,120,170);ctx.fillText(l2,120,198);ctx.textAlign='left';}
 const pages=[(c,t)=>state.w&&(t-(state._w0||(state._w0=t)))<8000?webhook(c,t):home(c,t),
              limits,daily,(c,t)=>{sys(c,t);}];
+// CRT-care offsets (ui.h mirrored): Lissajous orbit ±2px/30s + pipboy bob ±1px/700ms
+const ORBIT=[[2,0],[1,2],[-1,2],[-2,0],[-2,-1],[-1,-2],[1,-2],[2,-1]];
+const BOB=[0,1,1,0,0,-1,-1,0];
+function crtOffset(t){const o=ORBIT[(t/30000|0)&7];return [o[0], o[1]+BOB[(t/700|0)&7]];}
 function apply(){try{const j=JSON.parse(document.getElementById('j').value);
   state={s:j.s||[],l:j.l||null,d:j.d||null,pc:j.pc||null,c:j.c||null,w:j.w||null,
          focusOn:!!j.f,discreet:false,clock:true,_w0:0};}catch(e){alert('bad JSON: '+e.message);}}
 function render(t){
+  const [ox,oy]=crtOffset(t);
   const cvs=[...document.querySelectorAll('canvas')];
   cvs.forEach((cv,i)=>{const ctx=cv.getContext('2d');
     ctx.fillStyle=BG;ctx.fillRect(0,0,240,240);
     ctx.textBaseline='alphabetic';
+    ctx.save();ctx.translate(ox,oy);   // whole tube shifts together (drawPage viewport)
     pages[i](ctx,t);
-    statusbar(ctx,i,state.focusOn);scanlines(ctx);frame(ctx);});
-  requestAnimationFrame(render);
-}
-function render(t){
-  const cvs=[...document.querySelectorAll('canvas')];
-  cvs.forEach((cv,i)=>{const ctx=cv.getContext('2d');
-    ctx.fillStyle=BG;ctx.fillRect(0,0,240,240);
-    ctx.textBaseline='alphabetic';
-    pages[i](ctx,t);
-    statusbar(ctx,i,state.focusOn);scanlines(ctx);frame(ctx);});
+    statusbar(ctx,i,state.focusOn);scanlines(ctx);frame(ctx);
+    ctx.restore();});
   requestAnimationFrame(render);
 }
 requestAnimationFrame(render);

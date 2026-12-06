@@ -54,6 +54,7 @@ struct AgentState {
   // v0.4 CRT-care: burn-in orbit + night dimming
   int8_t orbX = 0, orbY = 0; // current pixel offset (Lissajous ±2px, 30s steps)
   bool night = false;        // 22:00-06:00 local (backlight dimmed)
+  int8_t bobY = 0;           // v0.5 pipboy bob: ±1px slow vertical drift (700ms/step)
 };
 
 extern AgentState g_state;

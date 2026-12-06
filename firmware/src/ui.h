@@ -264,6 +264,19 @@ static void orbitStep() {
   forceRedraw();                              // content + scanlines all shift
 }
 
+// v0.5 pipboy bob: gentle tube drift, ±1px vertical, 700ms per step — slow
+// enough to read, fast enough that no row of phosphor is ever static. Sits
+// ON TOP of the 30s orbit (total range ±3px Y). A full redraw shifts text,
+// scanlines and frame together: crisp text, zero torn frames.
+static const int8_t BOB[8] = {0, 1, 1, 0, 0, -1, -1, 0};
+static void bobStep() {
+  int8_t b = BOB[(nowMs / 700UL) & 7];
+  if (b != g_state.bobY) {
+    g_state.bobY = b;
+    forceRedraw();
+  }
+}
+
 // Night: 22:00-06:00 local (UTC-3): backlight to ~40% (active-low: 60 duty).
 // Checked once a minute from the SNTP clock; skip when clock is absent.
 static uint32_t lastNightChkMs = 0;
@@ -491,8 +504,8 @@ static void drawWebhook() {
 
 static void drawPage() {
   tft.fillScreen(C_BG);   // ONLY place runtime fillScreen lives: page switch
-  // CRT-care orbit: whole composition shifts ±2px (content + scanlines)
-  int ox = g_state.orbX, oy = g_state.orbY;
+  // CRT-care orbit + pipboy bob: whole composition shifts (content+scanlines)
+  int ox = g_state.orbX, oy = g_state.orbY + g_state.bobY;
   tft.setViewport(ox, oy, 240, 240, false);   // false: coords relative to vp
   switch (page) {
     case 0: drawHomeStatic(); break;
@@ -566,8 +579,9 @@ void uiLoop() {
   lastFrameMs = nowMs;
   if (pageSwitchMs == 0) pageSwitchMs = nowMs;  // arm on first frame, not boot
 
-  // v0.4 CRT-care: orbit steps, night dimming, palette drift (all cheap, gated)
+  // v0.4 CRT-care: orbit steps, pipboy bob, night dimming, palette drift
   orbitStep();
+  bobStep();
   nightCheck();
   paletteRefresh();
 
