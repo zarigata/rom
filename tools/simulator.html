@@ -49,7 +49,10 @@
 // ---- palette (theme.h) ----
 const BG='#140A28', PUR='#6B46C1', GLOW='#9F7AEA', LILAC='#E9D8FD',
       NAVY='#1A365D', DIM='#554477', SCAN='#221440',
-      CHIP={claude:'#D97706',cursor:'#0EA5E9',codex:'#22C55E',opencode:'#9F7AEA',gh:'#F9FAFB'};
+      CHIP={claude:'#D97706',cursor:'#0EA5E9',codex:'#22C55E',opencode:'#9F7AEA',gh:'#F9FAFB'},
+      // v0.5 hook-state colors (ui.h stateColor mirror): 1 run green, 2 done
+      // lilac, 3/4 perm amber (blinks), 5 fail red, 0 = old behavior
+      STCOL={1:'#22C55E',2:'#E9D8FD',3:'#D97706',4:'#D97706',5:'#EF4444',0:null};
 const F='22px ui-monospace,Menlo,monospace', FB='bold 22px ui-monospace,Menlo,monospace';
 let state={s:[],l:null,d:null,pc:null,c:null,w:null,focusOn:false,discreet:false,clock:true};
 
@@ -97,7 +100,11 @@ function drawSessionRow(ctx,y,s,t){
   ctx.fillStyle='#140A28';ctx.fillText(tag,10,y+19);
   const m=s[2]/60|0,el=m<60?m+'m':(m/60|0)+'h'+String(m%60).padStart(2,'0')+'m';
   ctx.fillStyle=LILAC;ctx.textAlign='right';ctx.fillText(el,226,y+19);ctx.textAlign='left';
-  if(!state.discreet&&s[1]){ctx.fillStyle=s[3]?GLOW:DIM;ctx.fillText(s[1].slice(0,8),76,y+19);}
+  const st=s[4]||0;   // v0.5 hook state
+  if(!state.discreet&&s[1]){
+    let col=st?STCOL[st]:(s[3]?GLOW:DIM);
+    if((st===3||st===4)&&(t/500|0)%2)col=DIM;   // perm blinks (ui.h mirror)
+    ctx.fillStyle=col;ctx.fillText(s[1].slice(0,8),76,y+19);}
   if(s[3]){const on=(t/1000)%1<0.7;ctx.fillStyle=on?GLOW:BG;ctx.fillRect(234,y+4,6,16);}
 }
 function limits(ctx){

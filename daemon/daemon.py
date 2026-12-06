@@ -79,14 +79,15 @@ def tracker_apply(batch, now=None):
 
 
 def tracker_sessions(now=None):
-    """TRACKER -> device rows [(agent, task, age, needsYou)], priority order.
-    Needs-you maps from exact hook states, not guesses."""
+    """TRACKER -> device rows [(agent, task, age, needsYou, st)], priority
+    order. Needs-you maps from exact hook states; st: 1=running 2=done
+    3=perm 4=question 5=fail (0 = unknown, polling fallback)."""
     now = now if now is not None else time.time()
     rows = []
     for r in sorted(TRACKER.values(),
                     key=lambda r: (STATE_PRIO[r["state"]], -r["ts"])):
         rows.append((r["ai"], r["task"], int(now - r["ts"]),
-                     1 if r["state"] in ALERT_STATES else 0))
+                     1 if r["state"] in ALERT_STATES else 0, r["st"]))
     return rows[:6]  # device has MAX_SESSIONS=6
 
 
@@ -427,7 +428,10 @@ FOCUS_STATE = {"on": False}   # set by --focus flag; sent only on change
 
 def build(pair, sessions, limits=None, daily=None, focus=None, discreet=None,
           pc=None, crypto=None, webhook=None):
-    p = {"p": pair, "s": [[a, t, s, n] for (a, t, s, n) in sessions]}
+    # s row: [agent, task, secs, needsYou] (+ [st] when the tracker knows it)
+    # st: 1=running 2=done 3=perm 4=question 5=fail — v0.5 state colors
+    p = {"p": pair, "s": [list(t[:4]) + ([t[4]] if len(t) > 4 else [])
+                          for t in sessions]}
     if limits:
         p["l"] = limits
     if daily:
@@ -498,7 +502,12 @@ def main():
                              now=130) == "claude: done"
         rows = tracker_sessions(now=140)
         assert rows[0][:2] == ("cursor", "session"), rows  # perm floats first
-        assert rows[0][3] == 1 and rows[1][3] == 1 and rows[1][2] == 10, rows  # done alerts too (Mupli ALERTING)
+        assert rows[0][3] == 1 and rows[0][4] == 3, rows   # needsYou + st=perm
+        assert rows[1][3] == 1 and rows[1][4] == 2, rows   # done alerts too, st=done
+        # build() carries st as 5th element only when known
+        blob = build("1234", rows)
+        d = json.loads(blob)
+        assert d["s"][0] == ["cursor", "session", rows[0][2], 1, 3], d["s"][0]
         # alert repeats only when state changes (no banner spam on every event)
         assert tracker_apply([{"session_id": "b", "hook_event_name": "PermissionRequest"}],
                              now=150) == "cursor: needs you"  # tracker is pure; daemon gates

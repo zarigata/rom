@@ -19,6 +19,8 @@ struct ZSession {
   char task[64];     // "Bash · npm test"
   uint32_t since;    // seconds since epoch (daemon clock) or millis-based
   bool needsYou;     // agent is waiting for user input
+  uint8_t state;     // v0.5 hook state: 0 unknown, 1 running, 2 done,
+                     // 3 perm, 4 question, 5 fail (colors in ui.h)
 };
 
 struct AgentState {

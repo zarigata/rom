@@ -318,6 +318,21 @@ static uint16_t agentColor(const char* a) {
   return C_LILAC;
 }
 
+// v0.5 hook-state colors (daemon st field): the task text tells the truth.
+// 1 running -> phosphor green (work light on), 2 done -> lilac (calm),
+// 3 perm/4 question -> amber + blink (needs you), 5 fail -> red. 0 unknown
+// -> the old dim/glow behavior (polling fallback rows).
+static uint16_t stateColor(uint8_t s) {
+  switch (s) {
+    case 1: return tft.color565(0x22, 0xC5, 0x5E);  // running: green
+    case 2: return tft.color565(0xE9, 0xD8, 0xFD);  // done: lilac
+    case 3: case 4: return tft.color565(0xD9, 0x77, 0x06);  // needs you: amber
+    case 5: return tft.color565(0xEF, 0x44, 0x44);  // fail: red
+    default: return C_DIM;
+  }
+}
+static bool stateBlinks(uint8_t s) { return s == 3 || s == 4; }
+
 static void drawSessionRow(int y, ZSession& s) {
   // compact row: colored 4-char chip + elapsed right + blink pip if needsYou.
   // 22px font: ONE line per session (Mupli-style density without clipping).
@@ -336,7 +351,10 @@ static void drawSessionRow(int y, ZSession& s) {
   tft.setTextDatum(TR_DATUM);
   tft.drawString(line, 232, y);
   if (!g_state.discreet && s.task[0]) {
-    tft.setTextColor(s.needsYou ? C_GLOW : C_DIM, C_BG);
+    // v0.5: state color wins over the old needs-you glow; perm blinks
+    uint16_t col = s.state ? stateColor(s.state) : (s.needsYou ? C_GLOW : C_DIM);
+    bool blinkOff = stateBlinks(s.state) && ((nowMs / 500) & 1);
+    tft.setTextColor(blinkOff ? C_DIM : col, C_BG);
     tft.setTextDatum(TL_DATUM);
     char task[10]; snprintf(task, sizeof(task), "%.9s", s.task);
     tft.drawString(task, 76, y);

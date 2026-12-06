@@ -64,10 +64,11 @@ assert ("opencode", "done") in tracker_snapshot(), daemon.TRACKER
 p = subprocess.run([sys.executable, os.path.join(HERE, "zarigata-hook.py")],
                    input=b"{not json", capture_output=True, env=os.environ)
 assert p.returncode == 0 and not p.stdout
-# 7) device rows: perm first, needs-you flags exact
+# 7) device rows: perm first, needs-you flags exact, st carried through
 rows = daemon.tracker_sessions()
-assert rows[0] == ("claude", "proj", rows[0][2], 1), rows
-assert any(r[0] == "codex" for r in rows) and any(r[0] == "cursor" for r in rows)
+assert rows[0] == ("claude", "proj", rows[0][2], 1, 3), rows
+assert any(r[0] == "codex" and r[4] == 1 for r in rows), rows
+assert any(r[0] == "cursor" for r in rows)
 # 8) alert doesn't repeat for the same waiting prompt (perm -> perm, gated)
 hook({"session_id": "cc1", "hook_event_name": "PermissionRequest", "cwd": "/w/proj"})
 first = daemon.WEBHOOK_MSG["text"]

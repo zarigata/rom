@@ -250,6 +250,7 @@ static void applyJson(JsonDocument& doc) {
       snprintf(se.task, sizeof(se.task), "%s", a[1] | "");
       se.since = (uint32_t)(a[2] | 0);
       se.needsYou = a[3] | 0;
+      se.state = a.size() >= 5 ? constrain((uint8_t)((int)a[4] | 0), 0, 5) : 0;
     }
   }
   st.hasLimits = false;
@@ -294,9 +295,14 @@ static void applyJson(JsonDocument& doc) {
     }
 
   // pet mode: any needsYou -> ALERT; any session -> WORKING; else idle
+  // v0.5: exact hook states drive it — perm/question beat running
   st.petMode = PET_IDLE;
   for (int i = 0; i < st.nSessions; i++) {
-    if (st.sessions[i].needsYou) { st.petMode = PET_ALERT; break; }
+    if (st.sessions[i].state == 3 || st.sessions[i].state == 4 ||
+        (st.sessions[i].state == 0 && st.sessions[i].needsYou)) {
+      st.petMode = PET_ALERT; break;
+    }
+    if (st.sessions[i].state == 5 && st.nSessions == 1) { st.petMode = PET_IDLE; break; }
     if (st.sessions[i].task[0]) st.petMode = PET_WORKING;
   }
 }
