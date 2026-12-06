@@ -30,6 +30,11 @@ static char ipStr[16] = "";
 static uint32_t lastRxMs = 0;
 
 // ---------- EEPROM ----------
+// ponytail ceiling: EEPROM.put sectors shift when the sketch grows past the
+// old layout boundary — a reflash can hand back garbage and mint a new pair
+// code (it did: 9242 -> 1497 on the v0.5 flash). Sync ~/.zarigata.json with
+// the code shown on the device page after a reflash. Upgrade path: a magic
+// byte + crc guard so a moved sector regenerates exactly once, visibly.
 static void newPairCode();   // defined below (pairing section)
 struct EepromLayout { char wifi[33]; char wifiPass[65]; uint32_t daemonIP; char pair[5]; };
 static EepromLayout ee;

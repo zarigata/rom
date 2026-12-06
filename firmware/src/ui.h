@@ -240,7 +240,7 @@ static void drawPetFrame() {
       petSpr.fillCircle(rx, ry, 1, 13);
     }
   }
-  petSpr.pushSprite(PET_X - 4 + g_state.orbX, PET_Y - 6 + g_state.orbY);   // single blit — panel sees only final frames
+  petSpr.pushSprite(PET_X - 4 + g_state.orbX, PET_Y - 6 + g_state.orbY + g_state.bobY);   // single blit — panel sees only final frames
 }
 
 // ---------- pages (full draw happens ONLY on real change) ----------
