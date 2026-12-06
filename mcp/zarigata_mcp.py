@@ -47,13 +47,23 @@ def device_status():
     try:
         with urllib.request.urlopen(f"http://{c['ip']}/api", timeout=4) as r:
             j = json.loads(r.read())
-        return (f"device {c['ip']}: ONLINE, ROM {j.get('rom')}, "
-                f"paired={j.get('paired')}, sessions={j.get('sessions')}, "
-                f"petMode={j.get('petMode')}, focus={j.get('focusOn')}, "
-                f"pc={j.get('pc')}, crypto={j.get('crypto')!r}, "
-                f"webhook={j.get('webhook')!r}")
     except Exception as e:
         return f"device {c['ip']}: unreachable ({e.__class__.__name__})"
+    # v0.5: live hook-tracker states (host-side; device /api has no room)
+    states = ""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:7771/status", timeout=1.5) as r:
+            rows = json.loads(r.read()).get("sessions") or []
+        if rows:
+            states = " states=[" + ", ".join(
+                f"{r['ai']}:{r['state']}" for r in rows[:6]) + "]"
+    except Exception:
+        pass  # daemon off: device status still answers
+    return (f"device {c['ip']}: ONLINE, ROM {j.get('rom')}, "
+            f"paired={j.get('paired')}, sessions={j.get('sessions')}, "
+            f"petMode={j.get('petMode')}, focus={j.get('focusOn')}, "
+            f"pc={j.get('pc')}, crypto={j.get('crypto')!r}, "
+            f"webhook={j.get('webhook')!r}{states}")
 
 TOOLS = [
     {"name": "send_alert",
@@ -129,6 +139,10 @@ def main():
 
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
+        # isolate from any real ~/.zarigata.json (installed hosts have one)
+        import tempfile
+        os.environ["HOME"] = tempfile.mkdtemp()
+        globals()["CFG"] = os.path.join(os.environ["HOME"], ".zarigata.json")
         # tool dispatch over the wire, without a device
         assert rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"}
                    )["result"]["serverInfo"]["name"] == "zarigata-rom"
