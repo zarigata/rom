@@ -13,6 +13,7 @@
 #include "zfont.h"     // Menlo 22px AA vlw — legibility on a 1.54" panel
 
 extern TFT_eSPI tft;
+extern uint32_t findBlinkUntilMs;   // net.h: /find backlight-blink window (breath yields)
 
 // RGB565 colors — C_BG/C_PUR/C_GLOW become runtime vars (24h drift); the
 // rest are static derivatives. Macros keep ALL 50+ call sites untouched.
@@ -106,13 +107,25 @@ static void drawStatusBar() {
   strcpy(lastClock, hh);
 }
 
-// CRT tube frame: 1px glow border + rounded feel via corner notches.
-// Drawn last per page so content sits "inside the tube".
+// CRT tube frame: glow border + v0.6 stepped corner masks + vignette ring.
+// Drawn LAST per page so content sits "inside the tube" — the 9/6/3px
+// steps at each corner are the bezel: square corners read as LCD.
 static void drawTubeFrame() {
   tft.drawFastHLine(0, 239, 240, C_PUR);
   tft.drawFastVLine(239, 28, 212, C_PUR);
   tft.drawFastVLine(0, 28, 212, C_PUR);
   tft.drawFastHLine(0, 238, 240, C_SCAN);
+  // stepped corners: 3 rows (9/6/3px) of bg over EVERYTHING (bar included)
+  for (int i = 0; i < 3; i++) {
+    int w = 9 - i * 3;
+    int yT = i * 3, yB = 239 - i * 3 - 2;
+    tft.drawFastHLine(0, yT, w, C_BG);
+    tft.drawFastHLine(240 - w, yT, w, C_BG);
+    tft.drawFastHLine(0, yB, w, C_BG);
+    tft.drawFastHLine(240 - w, yB, w, C_BG);
+  }
+  // vignette: dim ring inset 2px — phosphor falls off at the tube edge
+  tft.drawRect(2, 30, 236, 208, C_SCAN);
 }
 
 static void drawTermLine(const char* prompt, const char* text, int y, uint16_t col) {
@@ -290,6 +303,24 @@ static void bobStep() {
   }
 }
 
+// v0.6 rolling sheen: a faint glow band drifting down the tube, 18px hops
+// synced to the 700ms bob cadence (every full repaint is residue-free —
+// the band is drawn with the page, never over it). Period ~9.3s.
+// ponytail: hop cadence, not smooth scroll — a per-frame band would need
+// readRect save/restore and would tear over the pet sprite blits; upgrade
+// path = full framebuffer (not possible on ESP8266 at 240x240x16bpp).
+static uint8_t sheenSlot() {
+  return (uint8_t)((nowMs / 700UL) % 13);   // 13 hops x 18px = 234px
+}
+static void drawSheen() {
+  int y = 34 + (int)sheenSlot() * 18;
+  if (y >= 226) return;
+  // sparse: every 4th row a 1px glow line, 40% duty of C_GLOW's dimmer kin
+  for (int r = 0; r < 12; r += 4)
+    for (int x = 4; x < 236; x += 2)   // dotted: CRT sheen is not solid
+      tft.drawPixel(x, y + r, C_PUR);
+}
+
 // Night: 22:00-06:00 local (UTC-3): backlight to ~40% (active-low: 60 duty).
 // Checked once a minute from the SNTP clock; skip when clock is absent.
 static uint32_t lastNightChkMs = 0;
@@ -303,6 +334,22 @@ static void nightCheck() {
     g_state.night = night;
     setBacklightBrightness(night ? 40 : 100);   // 40% night / full day
   }
+}
+
+// v0.6 backlight breathing: 95-100% PWM sine over 12s — the tube "alive"
+// without touching a single pixel. Zero cost on the SPI bus. Skipped while
+// night-dim (stay quiet) or find-blink is running (net.h owns the backlight
+// during those windows). int8 sine table, same trick as paletteHue.
+// ponytail: 32-step table; finer only if the step is ever visible.
+static const int8_t BREATH[32] = {0,2,4,6,8,10,11,12,13,14,14,15,15,15,14,14,
+                                  13,12,11,10,8,6,4,2,0,-2,-4,-6,-8,-10,-11,-12};
+static uint32_t lastBreathMs = 0;
+static void breathStep() {
+  if (g_state.night || findBlinkUntilMs != 0) return;   // owned elsewhere
+  if (nowMs - lastBreathMs < 200UL) return;             // 5Hz update, plenty
+  lastBreathMs = nowMs;
+  int v = BREATH[(nowMs / 375UL) & 31];                 // 12s period
+  setBacklightBrightness(95 + (v > 0 ? v / 3 : 0));     // 95..100%
 }
 
 // 24h palette: hue drift ±18° around 260°, refreshed at each drawPage.
@@ -575,7 +622,8 @@ static void drawPage() {
   }
   drawStatusBar();   // inverted phosphor bar on top (over scanlines: crisp)
   drawScanlines();   // CRT gaps over everything except the bar
-  drawTubeFrame();   // tube edge: purple glow border closing the composition
+  drawTubeFrame();   // tube edge: purple glow border + v0.6 bezel corners
+  drawSheen();       // v0.6: rolling glow band (dotted, residue-free hops)
   tft.resetViewport();
   if (g_state.focusOn && page == 0) { lastFocusLine[0] = 0; drawFocusLine(); }
 }
@@ -589,6 +637,18 @@ static void drawBoot() {
     delay(8);
   }
   tft.fillScreen(C_BG);
+  // v0.6 degauss flash: 400ms of bright interference bars (random horizontal
+  // bands over a glow frame) — the "wobble and settle" a real tube does
+  for (int i = 0; i < 8; i++) {          // ~400ms at 50ms/hop
+    if (i == 0) tft.fillScreen(C_GLOW);
+    for (int b = 0; b < 3; b++) {        // degauss interference lines
+      int y = random(0, 230);
+      tft.drawFastHLine(0, y, 240, C_LILAC);
+      tft.drawFastHLine(0, y + 1, 240, C_WHITE);
+    }
+    delay(50);
+  }
+  tft.fillScreen(C_BG);
   // BIOS-style POST lines, phosphor
   tft.setTextColor(C_GLOW, C_BG);
   tft.setTextDatum(TL_DATUM);
@@ -597,7 +657,7 @@ static void drawBoot() {
   tft.drawString("PHOSPHOR: PURPLE", 6, 56);
   tft.setTextColor(C_LILAC, C_BG);
   tft.drawString("ROM v" ROM_VERSION, 6, 80);
-  tft.drawString("BOOT: Z80 OK", 6, 104);
+  tft.drawString("DEGAUSS OK", 6, 104);
   delay(700);
   tft.fillScreen(C_BG);
   // title banner: double-box, 80s computer nameplate
@@ -644,6 +704,7 @@ void uiLoop() {
   bobStep();
   nightCheck();
   paletteRefresh();
+  breathStep();   // v0.6: tube breathing (backlight PWM, zero pixels)
 
   // auto-cycle pages every 8s (mupli-style ambient rotation, 5 pages in v0.6)
   if (nowMs - pageSwitchMs > 8000) { page = (page + 1) % 5; pageSwitchMs = nowMs; }
