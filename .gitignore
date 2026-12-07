@@ -1,5 +1,14 @@
+# PlatformIO
 .pio/
+firmware/.pio/
+*.bin
+*.elf
+
+# Python
 __pycache__/
 *.pyc
 .DS_Store
-audit-shots/
+
+# hermesd runtime config/state
+~/.hermes-miniscreen.json
+~/.hermes-miniscreen-state.json

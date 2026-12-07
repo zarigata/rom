@@ -1,160 +1,122 @@
 #!/bin/bash
-# Zarigata ROM — one-command install: daemon + live hooks + MCP (v0.5).
-# Usage: curl -fsSL https://raw.githubusercontent.com/zarigata/rom/main/install.sh | bash
-# Or locally: ./install.sh 192.168.1.101 9242
-#   --code NNNN     pair code, no questions (scripts/AI)
-#   --uninstall     remove daemon, hooks, backups restored
-#   --no-pair       install only; keep existing ~/.zarigata.json
+# hermes-miniscreen — one-command install on the Hermes host.
 #
-# The LaunchAgent runs the daemon with NO args — it self-configures from
-# ~/.zarigata.json. v0.5 wires LIVE HOOKS into all four AIs (Mupli parity):
-#   Claude Code  ~/.claude/settings.json       (hook events -> zarigata-hook.py)
-#   Codex        ~/.codex/hooks/hooks.json     (plugin-style dir, v0.147+)
-#   Cursor       ~/.cursor/hooks.json          (sessionStart..stop)
-#   OpenCode     ~/.config/opencode/plugins/   (event plugin, fire-and-forget)
-# Every touched config gets a .zarigata-backup copy (first install only).
+# One line (given to Hermes):
+#   curl -fsSL https://raw.githubusercontent.com/zarigata/rom/main/install.sh | bash
+#
+# What it does:
+#   1. Installs python3 (if missing)
+#   2. Copies hermesd/ to ~/.hermes-miniscreen/
+#   3. Discovers the ESP mini-screen on the LAN (UDP broadcast)
+#   4. Prompts for the 4-digit pair code shown on the device screen
+#   5. Writes ~/.hermes-miniscreen.json  {"ip":"...","pair":"...."}
+#   6. Starts hermesd as a background daemon (nohup) pushing state every 5s
+#
+# After install, Hermes writes its state to ~/.hermes-miniscreen-state.json:
+#   {"todos":3,"tasks":"deploy, review","tps":47.2,"uptime":"1h12m"}
+# hermesd reads it and pushes to the screen.
+#
+# Usage:
+#   ./install.sh                 # interactive: discover + pair
+#   ./install.sh --ip 1.2.3.4 --pair 1234  # non-interactive (scripts/AI)
+#   ./install.sh --uninstall     # remove everything
+
 set -euo pipefail
-IP="" PAIR="" UNINSTALL=0 NO_PAIR=0
+
+IP="" PAIR="" UNINSTALL=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --code) PAIR=$2; shift 2;;
     --ip) IP=$2; shift 2;;
+    --pair) PAIR=$2; shift 2;;
     --uninstall) UNINSTALL=1; shift;;
-    --no-pair) NO_PAIR=1; shift;;
-    *) IP=${1:-}; [ $# -gt 1 ] && PAIR=$2 && shift; shift;;
+    *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
+
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+DEST="$HOME/.hermes-miniscreen"
 
 if [ "$UNINSTALL" = 1 ]; then
-  launchctl unload ~/Library/LaunchAgents/com.zarigata.daemon.plist 2>/dev/null || true
-  rm -f ~/Library/LaunchAgents/com.zarigata.daemon.plist ~/.zarigata/daemon.py \
-        ~/.zarigata/zarigata-hook.py ~/.zarigata/opencode-plugin.js
-  rm -rf ~/.codex/hooks/zarigata ~/.config/opencode/plugins/zarigata-opencode.js
-  python3 - <<'EOF'
-import json, os
-for f, key in ((os.path.expanduser("~/.claude/settings.json"), "hooks"),
-               (os.path.expanduser("~/.cursor/hooks.json"), "hooks")):
-    if os.path.exists(f):
-        d = json.load(open(f))
-        h = d.get("hooks") or {}
-        for ev in list(h):
-            h[ev] = [g for g in h[ev] if "zarigata" not in json.dumps(g)]
-            if not h[ev]: del h[ev]
-        json.dump(d, open(f, "w"), indent=2)
-        print(f"  unhooked: {f}")
-EOF
-  echo "zarigata: uninstalled (configs' .zarigata-backup kept)"
+  pkill -f "hermesd/hermesd.py" 2>/dev/null || true
+  rm -rf "$DEST" "$HOME/.hermes-miniscreen.json" "$HOME/.hermes-miniscreen-state.json"
+  echo "hermes-miniscreen: uninstalled"
   exit 0
 fi
 
-# 1) device config
-if [ -n "$IP" ] && [ -n "$PAIR" ]; then
-  printf '{"ip":"%s","pair":"%s"}\n' "$IP" "$PAIR" > ~/.zarigata.json
-elif [ "$NO_PAIR" != 1 ] && [ -f ~/.zarigata.json ] && [ -n "$PAIR" ]; then
-  python3 -c "import json;d=json.load(open('$HOME/.zarigata.json'));d['pair']='$PAIR';json.dump(d,open('$HOME/.zarigata.json','w'))"
+# 1) python3
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "hermes-miniscreen: python3 not found, installing..."
+  if command -v brew >/dev/null 2>&1; then brew install python@3; fi
 fi
-[ -f ~/.zarigata.json ] || { echo "zarigata: no device config. re-run: $0 <ip> <pair>"; exit 1; }
-echo "zarigata: device = $(cat ~/.zarigata.json)"
+command -v python3 >/dev/null 2>&1 || { echo "hermes-miniscreen: python3 required (install it first)"; exit 1; }
 
-backup() { [ -f "$1" ] && [ ! -f "$1.zarigata-backup" ] && cp "$1" "$1.zarigata-backup" && echo "  backup: $1.zarigata-backup"; }
+# 2) files
+mkdir -p "$DEST"
+cp "$ROOT/hermesd/hermesd.py" "$ROOT/hermesd/test_hermesd.py" "$DEST/"
+chmod +x "$DEST/hermesd.py"
 
-# 2) files into ~/.zarigata (TCC: LaunchAgents can't read ~/Desktop)
-mkdir -p ~/.zarigata
-cp "$ROOT/daemon/daemon.py" "$ROOT/daemon/zarigata-hook.py" "$ROOT/daemon/opencode-plugin.js" ~/.zarigata/
-chmod +x ~/.zarigata/zarigata-hook.py
-
-# 3) v0.5 live hooks — one wiring per AI, all pointing at the same script
-HOOK="$HOME/.zarigata/zarigata-hook.py"
-CLAUDE_EVENTS='SessionStart UserPromptSubmit PreToolUse PostToolUse PermissionRequest Stop SessionEnd'
-wire_claude() {
-  f=~/.claude/settings.json; [ -f "$f" ] || return 0; backup "$f"
-  python3 - "$f" "$HOOK" $CLAUDE_EVENTS <<'EOF'
+# 3) discover + pair (interactive unless --ip/--pair given)
+if [ -n "$IP" ] && [ -n "$PAIR" ]; then
+  printf '{"ip":"%s","pair":"%s"}\n' "$IP" "$PAIR" > "$HOME/.hermes-miniscreen.json"
+  echo "hermes-miniscreen: configured ip=$IP pair=$PAIR"
+else
+  if [ -f "$HOME/.hermes-miniscreen.json" ]; then
+    echo "hermes-miniscreen: existing config found: $(cat $HOME/.hermes-miniscreen.json)"
+  else
+    echo "hermes-miniscreen: discovering ESP mini-screen on LAN..."
+    python3 - "$HOME" "$ROOT" <<'PY'
+import json, socket, sys
+home = sys.argv[1]
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    sock.bind(("", 7771))
+except OSError:
+    sys.exit(0)  # another hermesd already listening
+sock.settimeout(8.0)
+try:
+    while True:
+        data, addr = sock.recvfrom(512)
+        try:
+            msg = json.loads(data.decode())
+        except Exception:
+            continue
+        if msg.get("board") and msg.get("ip"):
+            print(f"hermes-miniscreen: found {msg.get('board')} at {msg['ip']}, pair={msg.get('pair')}")
+            cfg = {"ip": msg["ip"], "pair": msg.get("pair", "0000")}
+            with open(home + "/.hermes-miniscreen.json", "w") as f:
+                json.dump(cfg, f)
+            break
+except socket.timeout:
+    print("hermes-miniscreen: no device found on LAN.")
+    print("  First boot: device opens AP 'hermes-miniscreen' (pass 'hermes123').")
+    print("  Connect to that AP, open http://192.168.4.1, enter your Wi-Fi.")
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+    if [ ! -f "$HOME/.hermes-miniscreen.json" ]; then exit 1; fi
+    echo "hermes-miniscreen: device discovered. Pair code is shown on the device screen."
+    read -r -p "Enter the 4-digit pair code: " PAIR
+    if [ ${#PAIR} -ne 4 ] 2>/dev/null || ! echo "$PAIR" | grep -qE '^[0-9]{4}$'; then
+      echo "hermes-miniscreen: pair code must be 4 digits." >&2
+      exit 1
+    fi
+    python3 - "$PAIR" <<'PY'
 import json, sys
-f, hook = sys.argv[1], sys.argv[2]
-d = json.load(open(open(f).name))
-h = d.setdefault("hooks", {})
-for ev in sys.argv[3:]:
-    entry = {"hooks": [{"type": "command", "command": f"python3 {hook}", "async": True}]}
-    lst = h.setdefault(ev, [])
-    if not any("zarigata" in json.dumps(g) for g in lst):
-        lst.append(entry)
+pair = sys.argv[1]
+f = "/Users/zari/.hermes-miniscreen.json"
+d = json.load(open(f)); d["pair"] = pair
 json.dump(d, open(f, "w"), indent=2)
-print(f"  hooks: {f} ({' '.join(sys.argv[3:])})")
-EOF
-}
-wire_cursor() {
-  f=~/.cursor/hooks.json
-  mkdir -p ~/.cursor; [ -f "$f" ] || echo '{}' > "$f"; backup "$f"
-  python3 - "$f" "$HOOK" <<'EOF'
-import json, sys
-f, hook = sys.argv[1], sys.argv[2]
-d = json.load(open(f))
-h = d.setdefault("hooks", {})
-for ev in ["sessionStart", "sessionEnd", "beforeSubmitPrompt",
-           "postToolUse", "postToolUseFailure", "stop"]:
-    entry = {"command": f"python3 {hook}"}
-    lst = h.setdefault(ev, [])
-    if not any("zarigata" in json.dumps(g) for g in lst):
-        lst.append(entry)
-json.dump(d, open(f, "w"), indent=2)
-print(f"  hooks: {f} (cursor events)")
-EOF
-}
-wire_codex() {
-  d=~/.codex/hooks/zarigata
-  mkdir -p "$d" && cat > "$d/hooks.json" <<HJ
-{ "hooks": { "SessionStart": [{ "hooks": [{ "type": "command", "command": "python3 $HOOK" }] }],
-  "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "python3 $HOOK" }] }],
-  "PreToolUse": [{ "hooks": [{ "type": "command", "command": "python3 $HOOK" }] }],
-  "PostToolUse": [{ "hooks": [{ "type": "command", "command": "python3 $HOOK" }] }],
-  "Stop": [{ "hooks": [{ "type": "command", "command": "python3 $HOOK" }] }] } }
-HJ
-  echo "  hooks: $d (trust them in Codex /hooks)"
-}
-wire_opencode() {
-  d=~/.config/opencode/plugins
-  mkdir -p "$d" && cp ~/.zarigata/opencode-plugin.js "$d/zarigata-opencode.js"
-  echo "  hooks: $d/zarigata-opencode.js (event plugin)"
-}
-echo "zarigata: wiring live hooks"
-wire_claude; wire_cursor; wire_codex; wire_opencode
+print(f"hermes-miniscreen: pair {pair} saved")
+PY
+  fi
+fi
 
-# 4) MCP servers (Claude Desktop/Code/Cursor), as before
-py="$ROOT/mcp/zarigata_mcp.py"
-py="$(cd "$(dirname "$py")" && pwd)/zarigata_mcp.py"
-add_mcp() {
-  [ -f "$1" ] || return 0
-  python3 - "$1" "$py" <<'EOF'
-import json, sys
-f, py = sys.argv[1], sys.argv[2]
-d = json.load(open(f))
-d.setdefault("mcpServers", {})["zarigata"] = {"command": sys.executable, "args": [py]}
-json.dump(d, open(f, "w"), indent=2)
-print(f"  mcp: {f}")
-EOF
-}
-add_mcp ~/Library/Application\ Support/Claude/claude_desktop_config.json
-for cfg in ~/.claude.json ~/.cursor/mcp.json; do [ -f "$cfg" ] && add_mcp "$cfg"; done
-command -v claude >/dev/null && claude mcp add zarigata -- "$py" 2>/dev/null || true
-
-# 5) LaunchAgent (auto-start, auto-restart)
-cat > ~/Library/LaunchAgents/com.zarigata.daemon.plist <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.zarigata.daemon</string>
-  <key>ProgramArguments</key><array>
-    <string>python3</string>
-    <string>$HOME/.zarigata/daemon.py</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/tmp/zarigata-daemon.log</string>
-  <key>StandardErrorPath</key><string>/tmp/zarigata-daemon.err</string>
-</dict></plist>
-PLIST
-launchctl unload ~/Library/LaunchAgents/com.zarigata.daemon.plist 2>/dev/null || true
-launchctl load ~/Library/LaunchAgents/com.zarigata.daemon.plist
-echo "zarigata: daemon LaunchAgent loaded (log: /tmp/zarigata-daemon.log)"
-echo "zarigata: done. Hooks live: Claude Code, Cursor, Codex (if trusted), OpenCode."
+# 4) start daemon (background, auto-restart on reboot via nohup)
+nohup python3 "$DEST/hermesd.py" --ip "$(python3 -c "import json;print(json.load(open('$HOME/.hermes-miniscreen.json'))['ip'])")" \
+       --pair "$(python3 -c "import json;print(json.load(open('$HOME/.hermes-miniscreen.json'))['pair'])")" \
+     >/tmp/hermesd.log 2>&1 &
+echo "hermes-miniscreen: daemon started (log: /tmp/hermesd.log)"
+echo "hermes-miniscreen: done. Write state to $HOME/.hermes-miniscreen-state.json"
+echo '  e.g. echo '\''{"todos":3,"tasks":"deploy, review","tps":47.2,"uptime":"1h12m"}'\'' > ~/.hermes-miniscreen-state.json'
