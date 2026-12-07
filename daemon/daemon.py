@@ -575,9 +575,15 @@ def build(pair, sessions, limits=None, daily=None, focus=None, discreet=None,
     return json.dumps(p, separators=(",", ":"))
 
 def send(ip, pair, blob):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.sendto(blob.encode(), (ip, PORT))
-    s.close()
+    # guard: device reboot/OTA drops ARP for a few seconds and raises
+    # "Host is down" — that must never kill the loop (it did, pre-v0.6:
+    # LaunchAgent restart-stormed on every device OTA)
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.sendto(blob.encode(), (ip, PORT))
+        s.close()
+    except OSError:
+        pass   # next 5s cycle retries; device comes back on its own
 
 def daily_summary(sessions):
     n = len(sessions)
